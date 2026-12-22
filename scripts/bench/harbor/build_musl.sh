@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"
 sha=$(git rev-parse HEAD)
 toolchain=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)
 [[ "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
-res=${PRX_RESOURCE_SCRIPT:-/Users/xx/work/code/ramflux/ops/orchestration/tools/res.sh}
+res=${PRX_RESOURCE_SCRIPT:?PRX_RESOURCE_SCRIPT must point to the host resource manager script}
 resume_gnu=0
 if [[ -n ${PRX_BENCH_MUSL_FAILURE_REASON:-} ]]; then
     resume_gnu=1

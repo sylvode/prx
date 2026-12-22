@@ -192,6 +192,55 @@ fn parse_aws_config_region_not_found() {
     assert!(AwsCredentials::parse_aws_config_region(content).is_none());
 }
 
+#[test]
+fn resolve_with_distinguishes_missing_partial_env_and_shared_file_credentials() {
+    let empty_home = tempfile::TempDir::new().unwrap();
+    let no_env = |_name: &str| None;
+
+    assert!(
+        AwsCredentials::resolve_with(no_env, Some(empty_home.path().to_path_buf())).is_none(),
+        "empty env and missing ~/.aws/credentials must not resolve"
+    );
+
+    let partial_env = |name: &str| (name == "AWS_ACCESS_KEY_ID").then(|| "AKIA_ONLY".to_string());
+    assert!(
+        AwsCredentials::resolve_with(partial_env, Some(empty_home.path().to_path_buf())).is_none(),
+        "AWS_ACCESS_KEY_ID without AWS_SECRET_ACCESS_KEY must not resolve"
+    );
+
+    let full_env = |name: &str| match name {
+        "AWS_ACCESS_KEY_ID" => Some("AKIA_ENV".to_string()),
+        "AWS_SECRET_ACCESS_KEY" => Some("SECRET_ENV".to_string()),
+        "AWS_REGION" => Some("eu-central-1".to_string()),
+        _ => None,
+    };
+    let resolved_env = AwsCredentials::resolve_with(full_env, Some(empty_home.path().to_path_buf())).unwrap();
+    assert_eq!(resolved_env.access_key_id, "AKIA_ENV");
+    assert_eq!(resolved_env.region, "eu-central-1");
+
+    let shared_home = tempfile::TempDir::new().unwrap();
+    let aws_dir = shared_home.path().join(".aws");
+    std::fs::create_dir_all(&aws_dir).unwrap();
+    std::fs::write(
+        aws_dir.join("credentials"),
+        "[other]\naws_access_key_id = OTHER\naws_secret_access_key = OTHER_SECRET\n",
+    )
+    .unwrap();
+    assert!(
+        AwsCredentials::resolve_with(no_env, Some(shared_home.path().to_path_buf())).is_none(),
+        "non-default profile alone must not resolve"
+    );
+
+    std::fs::write(
+        aws_dir.join("credentials"),
+        "[default]\naws_access_key_id = AKIA_FILE\naws_secret_access_key = SECRET_FILE\n",
+    )
+    .unwrap();
+    let resolved_file = AwsCredentials::resolve_with(no_env, Some(shared_home.path().to_path_buf())).unwrap();
+    assert_eq!(resolved_file.access_key_id, "AKIA_FILE");
+    assert_eq!(resolved_file.region, "us-east-1");
+}
+
 // ── Provider construction tests ─────────────────────────────
 
 #[test]

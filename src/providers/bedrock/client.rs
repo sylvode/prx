@@ -38,6 +38,14 @@ impl BedrockProvider {
         }
     }
 
+    /// Returns whether local AWS Bedrock credentials (`AWS_ACCESS_KEY_ID` +
+    /// `AWS_SECRET_ACCESS_KEY` or `[default]` in `~/.aws/credentials`) are
+    /// discoverable without network calls.
+    #[must_use]
+    pub(crate) fn has_credentials() -> bool {
+        AwsCredentials::resolve().is_some()
+    }
+
     fn build_http_client(&self) -> Client {
         match crate::config::build_runtime_proxy_client_with_connect_timeout("provider.bedrock", 10) {
             Ok(client) => client,

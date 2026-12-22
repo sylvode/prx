@@ -81,12 +81,14 @@ pub(crate) fn selection_references(config: &Config, provider: &str, model: &str)
 
 /// Whether `provider` gets a usable credential through `reference`.
 ///
-/// `true` when the provider needs no explicit credential (a local runtime, an
-/// OpenAI-compatible custom endpoint, Bedrock with ambient credentials), or
-/// when the reference resolves to a usable credential issued for this
-/// provider; an OAuth credential whose refresh is due counts, because it
-/// refreshes on use. `false` when a credential is required and the reference
-/// yields none for this provider, including one issued for another provider.
+/// `true` when the provider needs no explicit credential (a local runtime or an
+/// OpenAI-compatible custom endpoint), when Bedrock resolves local AWS
+/// credentials (`AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `[default]` in
+/// `~/.aws/credentials`), or when the reference resolves to a usable credential
+/// issued for this provider; an OAuth credential whose refresh is due counts,
+/// because it refreshes on use. `false` when a credential is required and the
+/// reference yields none for this provider, including one issued for another
+/// provider or Bedrock without discoverable AWS credentials.
 ///
 /// # Errors
 ///
@@ -96,7 +98,24 @@ pub(crate) fn reference_ready(
     provider: &str,
     reference: &CredentialRef,
 ) -> Result<bool, CredentialLookupError> {
+    reference_ready_with_bedrock(
+        config,
+        provider,
+        reference,
+        super::bedrock::BedrockProvider::has_credentials,
+    )
+}
+
+fn reference_ready_with_bedrock(
+    config: &Config,
+    provider: &str,
+    reference: &CredentialRef,
+    bedrock_has_credentials: impl FnOnce() -> bool,
+) -> Result<bool, CredentialLookupError> {
     let name = provider.trim();
+    if matches!(name.to_ascii_lowercase().as_str(), "bedrock" | "aws-bedrock") {
+        return Ok(bedrock_has_credentials());
+    }
     if !provider_requires_explicit_credential(name) {
         return Ok(true);
     }
@@ -123,4 +142,40 @@ pub(crate) fn reference_ready(
     let options = provider_runtime_options_from_config(config);
     let resolved = resolve_provider_credentials_with(name, explicit.as_deref(), &options, OauthRefresh::Never);
     Ok(resolved.is_usable_for(name) || resolved.refresh_withheld)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bedrock_readiness_requires_discoverable_aws_credentials() {
+        let config = Config::default();
+        for provider in ["bedrock", "aws-bedrock", "BEDROCK"] {
+            assert_eq!(
+                reference_ready_with_bedrock(&config, provider, &CredentialRef::ProviderStore, || false),
+                Ok(false),
+                "{provider} must report credentials_ready=false when AWS credentials are missing"
+            );
+            assert_eq!(
+                reference_ready_with_bedrock(&config, provider, &CredentialRef::ProviderStore, || true),
+                Ok(true),
+                "{provider} must report credentials_ready=true when AWS credentials resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn bedrock_reference_ready_matches_bedrock_provider_probe() {
+        let config = Config::default();
+        let expected = crate::providers::bedrock::BedrockProvider::has_credentials();
+        assert_eq!(
+            reference_ready(&config, "bedrock", &CredentialRef::ProviderStore),
+            Ok(expected)
+        );
+        assert_eq!(
+            reference_ready(&config, "aws-bedrock", &CredentialRef::ProviderStore),
+            Ok(expected)
+        );
+    }
 }

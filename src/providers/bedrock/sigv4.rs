@@ -20,15 +20,25 @@ impl AwsCredentials {
     /// Discover AWS credentials from environment variables first, falling back
     /// to `~/.aws/credentials` and `~/.aws/config` `[default]` sections.
     pub(super) fn resolve() -> Option<Self> {
-        Self::load_from_environment().or_else(Self::load_from_shared_files)
+        Self::resolve_with(non_blank_env, crate::config::user_home_dir())
     }
 
-    fn load_from_environment() -> Option<Self> {
-        let access_key_id = non_blank_env("AWS_ACCESS_KEY_ID")?;
-        let secret_access_key = non_blank_env("AWS_SECRET_ACCESS_KEY")?;
-        let session_token = non_blank_env("AWS_SESSION_TOKEN");
-        let region = non_blank_env("AWS_REGION")
-            .or_else(|| non_blank_env("AWS_DEFAULT_REGION"))
+    pub(super) fn resolve_with<F>(env_lookup: F, home_dir: Option<std::path::PathBuf>) -> Option<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        Self::load_from_environment_with(&env_lookup).or_else(|| Self::load_from_shared_files_in(home_dir.as_deref()))
+    }
+
+    fn load_from_environment_with<F>(env_lookup: &F) -> Option<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let access_key_id = env_lookup("AWS_ACCESS_KEY_ID")?;
+        let secret_access_key = env_lookup("AWS_SECRET_ACCESS_KEY")?;
+        let session_token = env_lookup("AWS_SESSION_TOKEN");
+        let region = env_lookup("AWS_REGION")
+            .or_else(|| env_lookup("AWS_DEFAULT_REGION"))
             .unwrap_or_else(|| FALLBACK_AWS_REGION.to_string());
 
         Some(Self {
@@ -39,8 +49,8 @@ impl AwsCredentials {
         })
     }
 
-    fn load_from_shared_files() -> Option<Self> {
-        let aws_dir = crate::config::user_home_dir()?.join(".aws");
+    fn load_from_shared_files_in(home_dir: Option<&std::path::Path>) -> Option<Self> {
+        let aws_dir = home_dir?.join(".aws");
         let raw_creds = std::fs::read_to_string(aws_dir.join("credentials")).ok()?;
         let (access_key_id, secret_access_key, session_token) = Self::parse_aws_credentials_file(&raw_creds)?;
 

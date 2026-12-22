@@ -474,7 +474,10 @@ async fn published_tools(
 }
 
 /// The chat-capable rows of the model catalog, sorted by provider then
-/// model. A row is ready when any way a turn can select it (the provider's own
+/// model. Deprecated release-catalog rows are excluded unless the operator
+/// explicitly selected or declared that model in `config`, because this
+/// endpoint omits lifecycle warnings and feeds agent-creation wizards.
+/// A row is ready when any way a turn can select it (the provider's own
 /// selection, a model route, a named agent) yields a usable credential, not
 /// ready when none does, and its readiness is omitted when a lookup failed
 /// and none succeeded.
@@ -484,6 +487,16 @@ fn catalog_models(config: &Config) -> Vec<CatalogModel> {
         operation: Some(ModelOperation::Chat),
         executable: false,
     };
+    let explicitly_configured: Vec<(ProviderId, String)> = crate::config::manage::validate::selected_models(config)
+        .into_iter()
+        .chain(config.providers.models.iter().filter_map(|entry| {
+            entry
+                .model
+                .as_ref()
+                .map(|model| (entry.provider.clone(), model.clone()))
+        }))
+        .map(|(provider, model)| (ProviderId::of(&provider), model.trim().to_ascii_lowercase()))
+        .collect();
     // One store lookup per (provider identity, reference): most rows share
     // their provider's own selection.
     let mut answers: Vec<(ProviderId, CredentialRef, Option<bool>)> = Vec::new();
@@ -491,6 +504,13 @@ fn catalog_models(config: &Config) -> Vec<CatalogModel> {
     let mut models = Vec::new();
     for entry in model_catalog(config, &filter) {
         let identity = ProviderId::of(&entry.provider);
+        if entry.lifecycle_warning.is_some()
+            && !explicitly_configured.iter().any(|(configured_id, configured_model)| {
+                *configured_id == identity && configured_model == &entry.model.trim().to_ascii_lowercase()
+            })
+        {
+            continue;
+        }
         let mut ready = Some(false);
         for reference in selection_references(config, &entry.provider, &entry.model) {
             let known = answers
@@ -524,4 +544,90 @@ fn catalog_models(config: &Config) -> Vec<CatalogModel> {
     models.sort_by(|left, right| (&left.provider, &left.model).cmp(&(&right.provider, &right.model)));
     models.dedup_by(|left, right| left.provider == right.provider && left.model == right.model);
     models
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_catalog_excludes_retired_and_unconfigured_deprecated_codex_models() {
+        let temp = tempfile::TempDir::new().expect("test: temp dir");
+        let config = Config {
+            config_path: temp.path().join("config.toml"),
+            workspace_dir: temp.path().join("workspace"),
+            ..Config::default()
+        };
+        let models = catalog_models(&config);
+        let codex_models: Vec<&str> = models
+            .iter()
+            .filter(|row| row.provider == "openai-codex")
+            .map(|row| row.model.as_str())
+            .collect();
+
+        assert!(
+            !codex_models.contains(&"gpt-5.1"),
+            "retired openai-codex/gpt-5.1 must not appear in agent catalog: {codex_models:?}"
+        );
+        assert!(
+            !codex_models.contains(&"gpt-5.3-codex"),
+            "unconfigured deprecated openai-codex/gpt-5.3-codex must not appear in agent catalog: {codex_models:?}"
+        );
+        assert!(
+            codex_models.contains(&"gpt-6.1-sol"),
+            "active openai-codex/gpt-6.1-sol must appear in agent catalog: {codex_models:?}"
+        );
+        assert!(
+            codex_models.contains(&"gpt-6.2-sol"),
+            "active openai-codex/gpt-6.2-sol must appear in agent catalog: {codex_models:?}"
+        );
+    }
+
+    #[test]
+    fn agent_catalog_retains_explicitly_configured_deprecated_model() {
+        let temp = tempfile::TempDir::new().expect("test: temp dir");
+        let mut config = Config {
+            config_path: temp.path().join("config.toml"),
+            workspace_dir: temp.path().join("workspace"),
+            ..Config::default()
+        };
+        config.model_routes.push(crate::config::ModelRouteConfig {
+            settings: crate::config::model_settings::ModelSettings::default(),
+            hint: "legacy-codex".to_owned(),
+            provider: "openai-codex".to_owned(),
+            model: "gpt-5.3-codex".to_owned(),
+            api_key: None,
+            credential_ref: None,
+        });
+
+        let models = catalog_models(&config);
+        assert!(
+            models
+                .iter()
+                .any(|row| row.provider == "openai-codex" && row.model == "gpt-5.3-codex"),
+            "explicitly configured deprecated route must remain visible in agent catalog"
+        );
+    }
+
+    #[test]
+    fn agent_catalog_bedrock_readiness_matches_local_aws_credentials() {
+        let temp = tempfile::TempDir::new().expect("test: temp dir");
+        let config = Config {
+            config_path: temp.path().join("config.toml"),
+            workspace_dir: temp.path().join("workspace"),
+            ..Config::default()
+        };
+        let expected = crate::providers::bedrock::BedrockProvider::has_credentials();
+        let models = catalog_models(&config);
+        let bedrock_rows: Vec<&CatalogModel> = models.iter().filter(|row| row.provider == "bedrock").collect();
+        assert!(!bedrock_rows.is_empty(), "expected bedrock models in agent catalog");
+        for row in bedrock_rows {
+            assert_eq!(
+                row.credentials_ready,
+                Some(expected),
+                "bedrock/{} readiness must reflect actual local AWS credentials",
+                row.model
+            );
+        }
+    }
 }

@@ -9060,8 +9060,9 @@
       "aliases": [],
       "billing": "subscription",
       "lifecycle": {
-        "status": "deprecated",
+        "status": "retired",
         "deprecated_at": "2026-10-19T00:00:00Z",
+        "retire_at": "2026-12-22T00:00:00Z",
         "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [

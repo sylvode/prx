@@ -87,6 +87,7 @@ fn catalog_models_for_openai_codex_include_codex_family() {
 
     assert!(ids.contains(&"gpt-6.2-sol".to_string()));
     assert!(ids.contains(&"gpt-6.2-astra".to_string()));
+    assert!(!ids.contains(&"gpt-5.1".to_string()));
     assert!(!ids.contains(&"gpt-5.2-codex".to_string()));
 }
 

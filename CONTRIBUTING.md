@@ -1,13 +1,13 @@
-# OpenPRX Contributor Guide
+# PRX Contributor Guide
 
-Thank you for helping improve OpenPRX (`github.com/openprx/prx`). Please read this guide alongside [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) before opening a pull request.
+Thank you for helping improve PRX (`github.com/sylvode/prx`). Please read this guide alongside [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) before opening a pull request.
 
 ## Toolchain & Local Inner Loop
 
-OpenPRX pins its Rust toolchain in `rust-toolchain.toml` (`1.100.1`, Rust 2024 edition) and uses `--locked` dependencies.
+PRX pins its Rust toolchain in `rust-toolchain.toml` (`1.100.1`, Rust 2024 edition) and uses `--locked` dependencies.
 
 ~~~sh
-git clone https://github.com/openprx/prx.git
+git clone https://github.com/sylvode/prx.git
 cd prx
 
 # Fast local verification loop (keep builds scoped to what changed)
@@ -22,7 +22,7 @@ Keep local iteration lightweight: compiling the entire workspace test archive re
 
 ## Subsystem Layout & Extension Traits
 
-OpenPRX is organized around narrow, swappable domain traits registered through explicit factory modules:
+PRX is organized around narrow, swappable domain traits registered through explicit factory modules:
 
 ~~~text
 openprx/src/
@@ -43,7 +43,7 @@ openprx/src/
   xin/             Autonomous heartbeat & goal engine
 ~~~
 
-### Extending OpenPRX
+### Extending PRX
 
 - **Adding a model provider**: Implement `Provider` under `src/providers/<name>.rs` and wire it into `src/providers/mod.rs` + `catalog/models.json`.
 - **Adding a messaging channel**: Implement `Channel` under `src/channels/<name>.rs` with consistent `send`, `listen`, and `health_check` semantics, and update `src/config/schema/` + `docs/channels.md`.
@@ -69,4 +69,4 @@ openprx/src/
 ## Security Reports & Dual License
 
 - Report security vulnerabilities privately per [SECURITY.md](SECURITY.md) (`soc@sylvode.org` or GitHub Security Advisories).
-- Contributions submitted to OpenPRX are dual-licensed under **MIT OR Apache-2.0** to match the repository license.
+- Contributions submitted to PRX are dual-licensed under **MIT OR Apache-2.0** to match the repository license.

@@ -11,7 +11,7 @@
       "run_attempt": 1,
       "run_started_at": "2026-09-18T04:56:36Z",
       "event": "push",
-      "html_url": "https://github.com/openprx/prx/actions/runs/35308881609"
+      "html_url": "https://github.com/sylvode/prx/actions/runs/35308881609"
     },
     {
       "id": 35308924283,
@@ -22,7 +22,7 @@
       "run_attempt": 1,
       "run_started_at": "2026-09-18T04:57:30Z",
       "event": "push",
-      "html_url": "https://github.com/openprx/prx/actions/runs/35308924283"
+      "html_url": "https://github.com/sylvode/prx/actions/runs/35308924283"
     }
   ],
   "jobs": {

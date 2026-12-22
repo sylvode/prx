@@ -1,4 +1,4 @@
-# OpenPRX Security Policy & Disclosure Guide
+# PRX Security Policy & Disclosure Guide
 
 ## Supported Release Branches
 
@@ -13,12 +13,12 @@
 
 Report suspected security defects confidentially through either channel:
 
-1. **GitHub Private Vulnerability Reporting**: [Open a private advisory on `openprx/prx`](https://github.com/openprx/prx/security/advisories/new)
+1. **GitHub Private Vulnerability Reporting**: [Open a private advisory on `sylvode/prx`](https://github.com/sylvode/prx/security/advisories/new)
 2. **Security Operations Email**: `soc@sylvode.org`
 
 ### Helpful Report Contents
 
-- Affected OpenPRX version or commit SHA, deployment topology (CLI, `prx daemon`, `prx gateway`, or Docker), and OS.
+- Affected PRX version or commit SHA, deployment topology (CLI, `prx daemon`, `prx gateway`, or Docker), and OS.
 - Minimal, deterministic reproduction steps or proof-of-concept payload (with any live credentials scrubbed).
 - Security boundary crossed (authentication, pairing, secret redaction, integrity MAC/attestation, child depth, or SSRF/path boundary) and practical blast radius.
 - Proposed remediation direction, if already identified.
@@ -31,7 +31,7 @@ Report suspected security defects confidentially through either channel:
 
 ## Supply-Chain & Advisory Enforcement
 
-OpenPRX pins `Cargo.lock` across all CI and release builds (`--locked`) and enforces continuous advisory, license, ban, and registry verification via `.github/workflows/sec-audit.yml` (`cargo audit` + `cargo deny check advisories` + `cargo deny check bans licenses sources`) against `deny.toml`:
+PRX pins `Cargo.lock` across all CI and release builds (`--locked`) and enforces continuous advisory, license, ban, and registry verification via `.github/workflows/sec-audit.yml` (`cargo audit` + `cargo deny check advisories` + `cargo deny check bans licenses sources`) against `deny.toml`:
 
 - OpenSSL (`openssl`, `openssl-sys`, `native-tls`) is banned workspace-wide in favor of `rustls` and `ring`.
 - Unapproved Cargo registries and external Git dependencies are denied (`unknown-registry = "deny"`, `unknown-git = "deny"`).
@@ -49,7 +49,7 @@ Detailed architectural boundaries live in [docs/security.md](docs/security.md) a
 
 ### Always-On Boundary Controls
 
-Regardless of autonomy mode, OpenPRX enforces:
+Regardless of autonomy mode, PRX enforces:
 
 1. **Caller authentication & pairing**: Bearer token verification, gateway pairing tokens, loopback `0600` capability files, and channel sender allowlists.
 2. **Secret protection & redaction**: `ChaCha20-Poly1305` (`enc2:`) credential storage (`zeroize` on drop) and automatic redaction of credentials from logs, tool outputs, and API error payloads.
@@ -61,7 +61,7 @@ Regardless of autonomy mode, OpenPRX enforces:
 
 The production `release` target in `Dockerfile` adheres to least-privilege container practices:
 
-| Hardening Dimension | OpenPRX Implementation |
+| Hardening Dimension | PRX Implementation |
 | :--- | :--- |
 | Unprivileged runtime UID/GID | Executes as `65534:65534` (`nonroot`) |
 | Minimal attack surface | `gcr.io/distroless/cc-debian13:nonroot` (zero shell, zero package manager) |

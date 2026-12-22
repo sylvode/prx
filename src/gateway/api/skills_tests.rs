@@ -94,7 +94,7 @@ async fn r1a_discovery_success_preserves_wire_bytes_and_headers() {
         headers.get("accept").unwrap().to_str().unwrap(),
         "application/vnd.github+json"
     );
-    let expected_agent = ["OpenPRX-Skill", "Forge/0.1"].concat();
+    let expected_agent = ["PRX-Skill", "Forge/0.1"].concat();
     assert_eq!(
         headers.get("user-agent").unwrap().to_str().unwrap(),
         expected_agent.as_str()

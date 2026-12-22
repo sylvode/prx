@@ -1,6 +1,6 @@
 # Controlled Recursive Self-Improvement (RSI) Guide
 
-OpenPRX supports controlled, measurable self-improvement across four layers while remaining unrestricted by default at `Full` autonomy:
+PRX supports controlled, measurable self-improvement across four layers while remaining unrestricted by default at `Full` autonomy:
 
 - **L1 Parameter & Routing Calibration (`prx evolution calibrate`)**: Reads SQLite decision telemetry (`decision-engine.sqlite`), computes 95% Wilson/Normal Lower Confidence Bound (LCB) thresholds, and applies bounded `DecisionEngineConfig` updates via `ConfigTransactions`.
 - **L2 Prompt & Skill Lifecycle Evolution (`prx skills lifecycle tick`)**: Clusters repeated task outcomes into `KnowledgePattern` records, generates deterministic 6-case `FrozenSuite` benchmarks (validation + holdout, `max_regressions = 0`), evaluates candidates, and promotes winning revisions.

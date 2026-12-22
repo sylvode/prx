@@ -15,7 +15,7 @@ use tracing::debug;
 pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
 
 const GITHUB_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const LEGACY_HTTP_IDENTITY: &str = "OpenPRX-SkillForge/0.1";
+const LEGACY_HTTP_IDENTITY: &str = "PRX-SkillForge/0.1";
 
 /// Safe discovery errors suitable for the gateway response.
 #[derive(Debug, thiserror::Error)]

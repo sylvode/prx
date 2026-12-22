@@ -1,4 +1,4 @@
-# OpenPRX GitHub Actions Layout
+# PRX GitHub Actions Layout
 
 GitHub Actions discovers runnable workflow definitions exclusively inside `.github/workflows/*.yml` and `.github/workflows/*.yaml` (nested workflow files are ignored by GitHub).
 

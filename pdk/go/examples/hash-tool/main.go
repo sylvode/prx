@@ -14,7 +14,7 @@ import (
 	"encoding/hex"
 	"unsafe"
 
-	"github.com/openprx/prx-pdk-go/host/log"
+	"github.com/sylvode/prx-pdk-go/host/log"
 )
 
 // ── Plugin exports ────────────────────────────────────────────────────────────

@@ -194,7 +194,7 @@ pub fn diagnose(config: &Config) -> DoctorReport {
     check_os_permissions(&mut items);
     check_environment(&mut items);
 
-    DoctorReport::new("OpenPRX Doctor", items)
+    DoctorReport::new("PRX Doctor", items)
 }
 
 pub fn run_memory(config: &Config) -> Result<()> {
@@ -207,7 +207,7 @@ pub fn diagnose_memory(config: &Config) -> DoctorReport {
     let mut items: Vec<DiagItem> = Vec::new();
     check_memory_diagnostics(config, &mut items);
     check_legacy_fitness_telemetry(config, &mut items);
-    DoctorReport::new("OpenPRX Doctor - Memory", items)
+    DoctorReport::new("PRX Doctor - Memory", items)
 }
 
 /// Passive OS session and capability readiness summary (`PRX-129`).
@@ -518,7 +518,7 @@ pub async fn diagnose_runtime(config: &Config) -> DoctorReport {
     check_runtime_readiness(config, &mut items);
     check_postgres_health(config, &mut items).await;
     check_embedding_endpoint(config, &mut items).await;
-    DoctorReport::new("OpenPRX Doctor - Runtime Matrix", items)
+    DoctorReport::new("PRX Doctor - Runtime Matrix", items)
 }
 
 fn check_deployed_binary(items: &mut Vec<DiagItem>) {
@@ -1247,7 +1247,7 @@ pub fn run_models(
     let plan = doctor_model_targets(config, provider_override, all_providers);
     let targets = &plan.probe;
 
-    println!("🩺 OpenPRX Doctor — Model Catalog Probe");
+    println!("🩺 PRX Doctor — Model Catalog Probe");
     if targets.is_empty() {
         println!("  {}", crate::providers::configured_providers::NO_PROVIDER_CONFIGURED);
         println!("  Use `--provider <name>` to probe one provider or `--all-providers` to probe the whole catalog.");

@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX CI change-scope classifier.
+# PRX CI change-scope classifier.
 # Writes docs_only, docs_changed, rust_changed, workflow_changed, base_sha, and docs_files
 # key-value entries to the file named by GITHUB_OUTPUT.
 set -o errexit -o nounset -o pipefail

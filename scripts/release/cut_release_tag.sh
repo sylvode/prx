@@ -1,12 +1,12 @@
 #!/bin/bash
-# Cut an annotated OpenPRX release tag after verifying version and origin/main alignment.
+# Cut an annotated PRX release tag after verifying version and origin/main alignment.
 set -o errexit -o nounset -o pipefail
 
 print_help() {
     cat <<'EOF_HELP'
 Synopsis: scripts/release/cut_release_tag.sh <vX.Y.Z[-suffix]> [--push]
 
-Create an annotated OpenPRX release tag on the active checkout after verifying:
+Create an annotated PRX release tag on the active checkout after verifying:
   1. Tag syntax conforms to vX.Y.Z (with optional pre-release suffix).
   2. Git working tree has zero modified, staged, or untracked files.
   3. Cargo.toml [package] version matches the requested tag version.

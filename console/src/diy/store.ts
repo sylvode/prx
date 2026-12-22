@@ -18,7 +18,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
   {
     id: "jade",
     name: "Jade",
-    author: "OpenPRX",
+    author: "PRX",
     version: "1.0.0",
     mode: "both",
     builtin: true,
@@ -30,7 +30,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
   {
     id: "amber",
     name: "Amber",
-    author: "OpenPRX",
+    author: "PRX",
     version: "1.0.0",
     mode: "both",
     builtin: true,
@@ -42,7 +42,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
   {
     id: "cyber",
     name: "Cyber",
-    author: "OpenPRX",
+    author: "PRX",
     version: "1.0.0",
     mode: "both",
     builtin: true,
@@ -54,7 +54,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
   {
     id: "crimson",
     name: "Crimson",
-    author: "OpenPRX",
+    author: "PRX",
     version: "1.0.0",
     mode: "both",
     builtin: true,
@@ -66,7 +66,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
   {
     id: "mono",
     name: "Mono",
-    author: "OpenPRX",
+    author: "PRX",
     version: "1.0.0",
     mode: "both",
     builtin: true,

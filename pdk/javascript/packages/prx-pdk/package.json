@@ -5,7 +5,7 @@
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/openprx/openprx"
+    "url": "https://github.com/sylvode/prx"
   },
   "keywords": ["wasm", "plugin", "prx", "agent", "pdk", "componentize-js", "jco"],
   "main": "./dist/index.js",

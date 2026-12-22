@@ -9,9 +9,9 @@ use super::ProviderId;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 /// Value of the `HTTP-Referer` header.
-pub const APP_REFERER: &str = "https://github.com/openprx/prx";
+pub const APP_REFERER: &str = "https://github.com/sylvode/prx";
 /// Value of the `X-Title` header.
-pub const APP_TITLE: &str = "OpenPRX";
+pub const APP_TITLE: &str = "PRX";
 
 /// The two app identification headers, or none when identification is off.
 #[must_use]

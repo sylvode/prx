@@ -2,7 +2,7 @@
 //! whitelisted official OS settings deep-link launchers.
 //!
 //! All checks in this module are passive diagnostics: they never block or gate
-//! `OpenPRX` tool execution, never bypass OS access controls, and never open
+//! `PRX` tool execution, never bypass OS access controls, and never open
 //! dynamic or caller-supplied URLs.
 
 pub mod linux;

@@ -1,4 +1,4 @@
-# OpenPRX Pull Request Summary
+# PRX Pull Request Summary
 
 ## Change Overview
 

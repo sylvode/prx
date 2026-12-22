@@ -916,9 +916,9 @@ fn validate_hmac(headers: &HeaderMap, body: &str, config: &NodeServerConfig) -> 
     let timestamp_raw = headers
         .get("x-openprx-timestamp")
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| anyhow!("missing X-OpenPRX-Timestamp"))?;
+        .ok_or_else(|| anyhow!("missing X-PRX-Timestamp"))?;
 
-    let timestamp = timestamp_raw.parse::<i64>().context("invalid X-OpenPRX-Timestamp")?;
+    let timestamp = timestamp_raw.parse::<i64>().context("invalid X-PRX-Timestamp")?;
 
     let now = Utc::now().timestamp();
     if (now - timestamp).abs() > HMAC_FRESHNESS_WINDOW_SECS {
@@ -928,7 +928,7 @@ fn validate_hmac(headers: &HeaderMap, body: &str, config: &NodeServerConfig) -> 
     let signature = headers
         .get("x-openprx-signature")
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| anyhow!("missing X-OpenPRX-Signature"))?;
+        .ok_or_else(|| anyhow!("missing X-PRX-Signature"))?;
 
     let payload = format!("{timestamp}.{body}");
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).map_err(|_| anyhow!("invalid hmac key length"))?;

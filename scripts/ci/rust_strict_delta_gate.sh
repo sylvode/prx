@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX single-pass Clippy gate:
+# PRX single-pass Clippy gate:
 #   - `clippy::correctness` and rustc errors fail across the entire crate.
 #   - All remaining Clippy warnings fail when their span intersects lines touched since BASE_SHA.
 #   - Optional extra cargo flags (e.g. `--all-features`) are passed via CLIPPY_CARGO_ARGS.

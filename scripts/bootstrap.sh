@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX source, prebuilt-release, and containerized developer bootstrap tool.
+# PRX source, prebuilt-release, and containerized developer bootstrap tool.
 set -o errexit -o nounset -o pipefail
 
 log_step() { printf '[prx-bootstrap] %s\n' "$*"; }
@@ -8,7 +8,7 @@ log_err() { printf '[prx-bootstrap] error: %s\n' "$*" >&2; }
 
 show_help() {
     cat <<'EOF_USAGE'
-OpenPRX Bootstrap & Developer Setup
+PRX Bootstrap & Developer Setup
 
 Synopsis:
   ./scripts/bootstrap.sh [flags]
@@ -16,7 +16,7 @@ Synopsis:
 Flags:
   --guided                   Launch interactive setup prompts
   --no-guided                Run non-interactively without setup prompts
-  --docker                   Build/run OpenPRX inside Docker and execute init
+  --docker                   Build/run PRX inside Docker and execute init
   --install-system-deps      Install OS native build packages (Linux / macOS)
   --install-rust             Install Rust toolchain via verified rustup-init
   --prefer-prebuilt          Attempt verified GitHub release binary before compiling
@@ -160,7 +160,7 @@ fetch_and_install_prebuilt() {
         return 1 # unsupported prebuilt target
     fi # end slug check
 
-    local asset_base="https://github.com/openprx/prx/releases/latest/download/prx-${platform_slug}.tar.gz"
+    local asset_base="https://github.com/sylvode/prx/releases/latest/download/prx-${platform_slug}.tar.gz"
     local scratch_dir
     scratch_dir="$(mktemp -d -t prx-release-dl.XXXXXX)"
     local tarball_file="${scratch_dir}/prx-${platform_slug}.tar.gz"
@@ -377,7 +377,7 @@ ask_yes_no() {
 
 collect_guided_choices() {
     local kernel="$1"
-    printf '\nOpenPRX Interactive Bootstrap Wizard\n\n'
+    printf '\nPRX Interactive Bootstrap Wizard\n\n'
     local dep_default="no"
     [[ "${kernel}" == "Linux" ]] && dep_default="yes"
     if ask_yes_no "Install native OS build packages (${kernel})?" "${dep_default}"; then
@@ -425,7 +425,7 @@ collect_guided_choices() {
         fi # end init style choice
     fi # end init question
 
-    if ! ask_yes_no "Execute OpenPRX bootstrap with these settings?" "yes"; then
+    if ! ask_yes_no "Execute PRX bootstrap with these settings?" "yes"; then
         log_step "aborted by operator"
         exit 0 # operator declined
     fi # end confirmation
@@ -444,7 +444,7 @@ launch_docker_flow() {
     mkdir -p "${persist_root}/.openprx" "${persist_root}/workspace"
 
     if [[ "${opt_skip_build}" == "false" ]]; then
-        log_step "building OpenPRX container image (${img_tag})"
+        log_step "building PRX container image (${img_tag})"
         docker build --target release -t "${img_tag}" "${checkout_dir}"
     fi # end image build
 
@@ -478,7 +478,7 @@ launch_docker_flow() {
 self_script="${BASH_SOURCE[0]:-$0}"
 scripts_folder="$(cd "$(dirname "${self_script}")" >/dev/null 2>&1 && pwd || pwd)"
 default_root="$(cd "${scripts_folder}/.." >/dev/null 2>&1 && pwd || pwd)"
-git_origin_url="https://github.com/openprx/prx.git"
+git_origin_url="https://github.com/sylvode/prx.git"
 argc_initial="$#"
 
 wizard_policy="auto"
@@ -575,7 +575,7 @@ if [[ ! -f "${checkout_dir}/Cargo.toml" ]]; then
     if [[ -f "${PWD}/Cargo.toml" ]]; then
         checkout_dir="${PWD}"
     else # clone shallow checkout
-        has_bin git || { log_err "git is required when running outside an OpenPRX repository"; exit 1; }
+        has_bin git || { log_err "git is required when running outside an PRX repository"; exit 1; }
         ephemeral_dir="$(mktemp -d -t prx-src-clone.XXXXXX)"
         log_step "cloning ${git_origin_url} into temporary workspace"
         git clone --depth 1 "${git_origin_url}" "${ephemeral_dir}"
@@ -664,4 +664,4 @@ if [[ "${opt_run_init}" == "true" ]]; then
     fi # end host init execution
 fi # end opt_run_init
 
-log_step "OpenPRX bootstrap complete (try: prx status | prx chat | prx gateway)"
+log_step "PRX bootstrap complete (try: prx status | prx chat | prx gateway)"

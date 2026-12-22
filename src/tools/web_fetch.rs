@@ -176,7 +176,7 @@ impl WebFetchTool {
     fn client_for(&self, target: &super::http_request::PinnedTarget) -> reqwest::Result<reqwest::Client> {
         let builder = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent("Mozilla/5.0 (compatible; PRX/1.0; +https://openprx.dev)")
+            .user_agent("Mozilla/5.0 (compatible; PRX/1.0; +https://sylvode.org)")
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy();
         let builder = match self.timeout_secs {

@@ -1,4 +1,4 @@
-//! Gateway management tool — inspect and control the OpenPRX daemon.
+//! Gateway management tool — inspect and control the PRX daemon.
 //!
 //! Provides a minimal interface for the agent to manage its own gateway:
 //!  - `config.get` — return the current gateway configuration
@@ -8,7 +8,7 @@
 //!  - `restart`    — trigger a daemon restart via SIGHUP (the service
 //!    manager starts it again); in a process with no daemon to restart
 //!    (`prx chat`) it sends nothing and says when changes take effect
-//!  - `version`    — return OpenPRX version info
+//!  - `version`    — return PRX version info
 //!  - `components` — list active runtime components
 //!
 //! Designed to align with OpenClaw's `gateway` tool interface.
@@ -228,7 +228,7 @@ impl GatewayTool {
             Ok(patched) => patched,
             Err(error) => {
                 return Ok(refused(
-                    patch_secrets.scrub(&format!("Patched config is invalid for OpenPRX: {error}")),
+                    patch_secrets.scrub(&format!("Patched config is invalid for PRX: {error}")),
                 ));
             }
         };
@@ -402,7 +402,7 @@ impl Tool for GatewayTool {
     }
 
     fn description(&self) -> &str {
-        "Manage the OpenPRX gateway daemon. \
+        "Manage the PRX gateway daemon. \
          Actions: 'config.get' (read current config), 'config.patch' (merge patch config), \
          'status' (uptime/model/channels), 'version' (build version), \
          'components' (active channels/providers/memory/tools), \

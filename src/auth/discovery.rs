@@ -165,7 +165,7 @@ fn default_model_for_provider(provider: &str) -> String {
     }
 }
 
-/// Resolve the OpenPRX config directory (same logic as config::schema).
+/// Resolve the PRX config directory (same logic as config::schema).
 ///
 /// A run scoped with `--config-dir` must detect credentials from its own
 /// directory; `~/.openprx` stays the answer for an unscoped run, which is what

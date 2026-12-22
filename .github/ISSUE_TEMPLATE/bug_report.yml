@@ -1,13 +1,13 @@
-# OpenPRX structured defect report form.
+# PRX structured defect report form.
 name: Bug Report # defect report template
-description: File a reproducible bug report against OpenPRX
+description: File a reproducible bug report against PRX
 title: "[Bug]: " # issue title prefix
 labels: ["bug"] # default triage label
 body: # form fields
   - type: markdown # introductory notice
     attributes: # markdown payload
       value: | # privacy and repro guidance
-        Provide a minimal, deterministic reproduction so OpenPRX maintainers can diagnose the defect.
+        Provide a minimal, deterministic reproduction so PRX maintainers can diagnose the defect.
         Redact all API tokens, credentials, private URLs, and personal identifiers prior to submission.
 
   - type: input # concise summary field
@@ -22,7 +22,7 @@ body: # form fields
     id: subsystem # subsystem field id
     attributes: # dropdown attributes
       label: Subsystem
-      options: # OpenPRX subsystem list
+      options: # PRX subsystem list
         - agent / runtime / daemon
         - gateway / web-console
         - providers

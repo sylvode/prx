@@ -9,7 +9,7 @@ Release (`v0.9.26` for this release series, or pass `--version <tag>` for an exp
 Install the latest release:
 
 ```bash
-curl -fsSL https://github.com/openprx/prx/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/sylvode/prx/releases/latest/download/install.sh | sh
 ```
 
 The default destination is `~/.local/bin/prx`. If that directory is not
@@ -33,7 +33,7 @@ API keys are entered through PRX rather than embedded in a downloaded command.
 Run in PowerShell:
 
 ```powershell
-irm https://github.com/openprx/prx/releases/latest/download/install.ps1 | iex
+irm https://github.com/sylvode/prx/releases/latest/download/install.ps1 | iex
 prx init --interactive
 ```
 
@@ -73,14 +73,14 @@ run an incompatible glibc binary.
 Install or roll back to an exact release:
 
 ```bash
-curl -fsSL https://github.com/openprx/prx/releases/latest/download/install.sh |
+curl -fsSL https://github.com/sylvode/prx/releases/latest/download/install.sh |
   sh -s -- --version v0.8.167
 ```
 
 Choose a destination:
 
 ```bash
-curl -fsSL https://github.com/openprx/prx/releases/latest/download/install.sh |
+curl -fsSL https://github.com/sylvode/prx/releases/latest/download/install.sh |
   sh -s -- --install-dir "$HOME/bin"
 ```
 
@@ -91,7 +91,7 @@ modified.
 Windows equivalents:
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/openprx/prx/releases/latest/download/install.ps1))) -Version v0.8.167
+& ([scriptblock]::Create((irm https://github.com/sylvode/prx/releases/latest/download/install.ps1))) -Version v0.8.167
 ```
 
 ## Source Build
@@ -102,7 +102,7 @@ Cargo, Git, a C/C++ build toolchain, and platform development libraries.
 From a checkout:
 
 ```bash
-git clone https://github.com/openprx/prx.git
+git clone https://github.com/sylvode/prx.git
 cd prx
 cargo build --release --locked --bin prx
 install -m 0755 target/release/prx "$HOME/.local/bin/prx"
@@ -111,7 +111,7 @@ install -m 0755 target/release/prx "$HOME/.local/bin/prx"
 The Unix installer also provides an explicit source mode:
 
 ```bash
-curl -fsSL https://github.com/openprx/prx/releases/latest/download/install.sh |
+curl -fsSL https://github.com/sylvode/prx/releases/latest/download/install.sh |
   sh -s -- --source
 ```
 

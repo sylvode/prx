@@ -1,4 +1,4 @@
-# OpenPRX path-based pull request scope label definitions.
+# PRX path-based pull request scope label definitions.
 docs: [{ changed-files: [{ any-glob-to-any-file: ["docs/**", "**/*.md", "**/*.mdx", "LICENSE*", ".markdownlint-cli2.yaml"] }] }]
 dependencies: [{ changed-files: [{ any-glob-to-any-file: ["Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml"] }] }]
 ci: [{ changed-files: [{ any-glob-to-any-file: [".github/**", ".githooks/**", "scripts/ci/**"] }] }]

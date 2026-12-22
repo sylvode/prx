@@ -336,7 +336,7 @@ impl Channel for DingTalkChannel {
             );
         };
 
-        let markdown_title = message.subject.as_deref().unwrap_or("OpenPRX");
+        let markdown_title = message.subject.as_deref().unwrap_or("PRX");
         if route.has_active_webhook(current_epoch_millis()) {
             if self
                 .try_deliver_via_webhook(&route, &message.recipient, markdown_title, &message.content)

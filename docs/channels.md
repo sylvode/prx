@@ -81,13 +81,13 @@ reply from starting another agent turn. wacli still cannot guarantee that
 WhatsApp will deliver a self-send merely because the server acknowledged it,
 so verify delivery with the linked account before relying on this mode.
 
-Newer wacli webhook payloads can carry the resolved `ChatName`. OpenPRX also
+Newer wacli webhook payloads can carry the resolved `ChatName`. PRX also
 uses `store_dir/wacli.db` as a read-only fallback for group titles when a
 webhook payload does not include that field.
 
 For inbound image understanding, run wacli sync with `--download-media` and
 configure `store_dir`. The webhook arrives before wacli's asynchronous media
-download completes, so OpenPRX briefly waits for the matching `local_path`,
+download completes, so PRX briefly waits for the matching `local_path`,
 copies the image into its workspace-owned media store (bounded by
 `[multimodal].max_image_size_mb` only when the operator set it), and then sends it through the normal
 multimodal provider path. Source paths outside `store_dir` are rejected.

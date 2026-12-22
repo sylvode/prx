@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX optional local pre-push verification hook.
+# PRX optional local pre-push verification hook.
 # Enable with: git config core.hooksPath .githooks
 set -o errexit -o nounset -o pipefail
 

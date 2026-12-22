@@ -35,8 +35,7 @@ const LOOPBACK_LISTEN_ADDR: &str = "127.0.0.1:1455";
 const HOST_ID_FILENAME: &str = "openai-host-id";
 const ISSUED_CLIENT_PREFIX: &str = "oaiapp_";
 const CALLBACK_READ_CAP: usize = 8192;
-const CALLBACK_DONE_HTML: &str =
-    "<html><body><h2>OpenPRX login complete</h2><p>You can close this tab.</p></body></html>";
+const CALLBACK_DONE_HTML: &str = "<html><body><h2>PRX login complete</h2><p>You can close this tab.</p></body></html>";
 
 /// PKCE verifier, S256 challenge, CSRF state, and OIDC nonce for one login session.
 #[derive(Debug, Clone)]

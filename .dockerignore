@@ -1,4 +1,4 @@
-# OpenPRX Docker build-context exclusion table.
+# PRX Docker build-context exclusion table.
 # Retains Cargo.toml, Cargo.lock, rust-toolchain.toml, build.rs, src/, benches/,
 # catalog/, locales/, wit/, console/dist/, and .env.example while excluding
 # VCS metadata, local credentials, SQLite stores, tests, and documentation.

@@ -44,7 +44,7 @@ module.exports = async function syncLintFeedbackComment({ github, context, core 
   const workflowRunLink = `${context.serverUrl}/${repoCoords.owner}/${repoCoords.repo}/actions/runs/${context.runId}`;
   const bulletSection = brokenGates.join("\n");
   const markdownReport = `${COMMENT_SIGNATURE}
-### OpenPRX CI Lint & Documentation Summary
+### PRX CI Lint & Documentation Summary
 
 Fast verification reported one or more gate failures on this pull request:
 ${bulletSection}

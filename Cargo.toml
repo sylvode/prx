@@ -1,4 +1,4 @@
-# OpenPRX v0.9.27 Crate & Workspace Manifest
+# PRX v0.9.27 Crate & Workspace Manifest
 
 # Core library target
 [lib]
@@ -32,8 +32,8 @@ edition = "2024" # Rust 2024 edition
 rust-version = "1.100.1" # synchronized MSRV across toolchain, CI, and Dockerfile
 authors = ["g1e2x87"] # repository maintainer
 license = "MIT OR Apache-2.0" # dual permissive license
-description = "OpenPRX: high-performance Rust-first autonomous agent runtime."
-repository = "https://github.com/openprx/prx" # canonical source repository
+description = "PRX: high-performance Rust-first autonomous agent runtime."
+repository = "https://github.com/sylvode/prx" # canonical source repository
 readme = "README.md" # root crate overview document
 keywords = ["agent", "autonomous", "cli", "mcp", "runtime"] # crates.io discovery tags
 categories = ["command-line-utilities", "asynchronous"] # crates.io taxonomy slugs

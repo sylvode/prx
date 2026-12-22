@@ -1,6 +1,6 @@
 //! Tensvode (`tv`) endpoint resolution and J1 model-identity handshake verification.
 //!
-//! OpenPRX defaults the built-in `tensvode` provider to `http://127.0.0.1:18080/v1`, whereas
+//! PRX defaults the built-in `tensvode` provider to `http://127.0.0.1:18080/v1`, whereas
 //! `tv serve` defaults to port `8080` and serves `"tensvode-tier0"` (`backend: "tier0"`) when
 //! started without `--model`. This module locks formal evaluation against silent misrouting,
 //! demo/Tier0 fallback, or weight swaps under the same model name:

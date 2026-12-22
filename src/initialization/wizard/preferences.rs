@@ -154,7 +154,7 @@ pub(super) fn setup_project_context() -> Result<ProjectContext> {
 
     let agent_name: String = Input::new()
         .with_prompt_key("init.preferences.context.agent_name_prompt")
-        .default("OpenPRX".into())
+        .default("PRX".into())
         .interact_text()?;
 
     let style_keys = [

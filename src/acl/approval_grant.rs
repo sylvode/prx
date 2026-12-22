@@ -535,7 +535,7 @@ impl ApprovalGrantV2 {
         let proof = serde_json::json!({
             "type": "Ed25519Signature2020",
             "created": self.issued_at.to_rfc3339(),
-            "verificationMethod": format!("did:openprx:witness#{}", self.issuer.public_key_id),
+            "verificationMethod": format!("did:prx:witness#{}", self.issuer.public_key_id),
             "proofPurpose": "assertionMethod",
             "cryptosuite": "eddsa-rdfc-2022",
             "proofValue": self.witness_signature.signature_b64,
@@ -545,12 +545,12 @@ impl ApprovalGrantV2 {
         serde_json::json!({
             "@context": [
                 "https://www.w3.org/ns/credentials/v2",
-                "https://openprx.dev/credentials/approval-grant/v2"
+                "https://sylvode.org/credentials/approval-grant/v2"
             ],
-            "id": format!("urn:openprx:grant:{}", self.grant_id),
+            "id": format!("urn:prx:grant:{}", self.grant_id),
             "type": ["VerifiableCredential", "ApprovalGrantCredential"],
             "issuer": {
-                "id": format!("did:openprx:witness#{}", self.issuer.public_key_id),
+                "id": format!("did:prx:witness#{}", self.issuer.public_key_id),
                 "authority": authority,
                 "authorityId": self.issuer.authority_id,
             },
@@ -978,7 +978,7 @@ mod tests {
         );
         assert_eq!(
             vc.get("id").and_then(|v| v.as_str()),
-            Some(format!("urn:openprx:grant:{}", grant.grant_id).as_str())
+            Some(format!("urn:prx:grant:{}", grant.grant_id).as_str())
         );
         assert_eq!(
             vc.pointer("/credentialSubject/capability/opId")

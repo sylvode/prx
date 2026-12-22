@@ -1,9 +1,9 @@
-# OpenPRX v0.9.6 Docker Compose deployment specification.
+# PRX v0.9.6 Docker Compose deployment specification.
 # Launch: PRX_API_KEY="sk-..." docker compose up -d
 
 services: # container service definitions
-  openprx: # primary OpenPRX gateway service
-    image: ghcr.io/openprx/prx:latest # published container image
+  openprx: # primary PRX gateway service
+    image: ghcr.io/sylvode/prx:latest # published container image
     container_name: openprx-gateway # deterministic local container handle
     restart: unless-stopped # automatic recovery across host restarts
     environment: # runtime environment configuration

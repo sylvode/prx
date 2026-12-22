@@ -1,4 +1,4 @@
-# OpenPRX static-linking flags for Linux musl release targets.
+# PRX static-linking flags for Linux musl release targets.
 
 [target.x86_64-unknown-linux-musl] # x86_64 static musl binary
 rustflags = ["-C", "link-arg=-static"] # embed musl libc statically

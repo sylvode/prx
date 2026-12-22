@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX documentation link verification gate (added links only, offline mode).
+# PRX documentation link verification gate (added links only, offline mode).
 set -o errexit -o nounset -o pipefail
 
 diff_base="${BASE_SHA:-}"

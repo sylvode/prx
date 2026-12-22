@@ -1,4 +1,4 @@
-; OpenPRX EditorConfig formatting defaults (case-insensitive per spec.editorconfig.org).
+; PRX EditorConfig formatting defaults (case-insensitive per spec.editorconfig.org).
 
 Root = true
 

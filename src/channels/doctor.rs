@@ -349,7 +349,7 @@ pub async fn doctor_channels(config: Config) -> Result<()> {
         return Ok(());
     }
 
-    println!("🩺 OpenPRX Channel Doctor");
+    println!("🩺 PRX Channel Doctor");
     println!();
 
     let mut healthy = 0_u32;

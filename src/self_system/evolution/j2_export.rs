@@ -1103,7 +1103,7 @@ mod tests {
     fn make_candidate(sample_id: &str, group_id: &str, split: &str) -> J2TrajectoryCandidate {
         J2TrajectoryCandidate {
             sample_id: sample_id.to_owned(),
-            repo_id: "openprx/prx".to_owned(),
+            repo_id: "sylvode/prx".to_owned(),
             task_family: "code".to_owned(),
             group_id: group_id.to_owned(),
             time_bucket: "2026-12-14".to_owned(),

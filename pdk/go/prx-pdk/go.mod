@@ -1,4 +1,4 @@
-module github.com/openprx/prx-pdk-go
+module github.com/sylvode/prx-pdk-go
 
 go 1.22
 

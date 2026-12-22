@@ -91,7 +91,7 @@ python3 .github/workflows/scripts/release_gate.py \
 
 # query the live API for a SHA (needs GITHUB_TOKEN with actions: read)
 python3 .github/workflows/scripts/release_gate.py \
-    --repo openprx/prx --sha <40-hex-sha>
+    --repo sylvode/prx --sha <40-hex-sha>
 ```
 
 Fixtures under `.github/workflows/scripts/release_gate_fixtures/` are derived

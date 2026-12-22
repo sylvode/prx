@@ -1,13 +1,13 @@
-OpenPRX
-Copyright 2026 Sylvode LLC and OpenPRX Contributors
+PRX
+Copyright 2026 Sylvode LLC and PRX Contributors
 
 This product includes software developed by Sylvode LLC (https://sylvode.org)
-and the OpenPRX project (https://openprx.dev).
+and the PRX project (https://sylvode.org).
 
 Licence
 =======
 
-OpenPRX is dual-licensed under either of
+PRX is dual-licensed under either of
 
   * the MIT License (LICENSE-MIT), or
   * the Apache License, Version 2.0 (LICENSE-APACHE; identical copy in LICENSE),
@@ -17,6 +17,6 @@ at your option.
 Third-party dependencies
 ========================
 
-OpenPRX links and bundles open-source libraries under their respective licence
+PRX links and bundles open-source libraries under their respective licence
 terms. Refer to Cargo.lock for Rust crate dependencies and console/package.json
 for Web Console packages.

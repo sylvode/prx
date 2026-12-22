@@ -65,7 +65,7 @@ async fn chat_fails_without_key() {
 #[tokio::test]
 async fn chat_with_system_fails_without_key() {
     let p = OpenAiProvider::new(None);
-    let result = p.chat_with_system(Some("You are OpenPRX"), "test", "gpt-4o", 0.5).await;
+    let result = p.chat_with_system(Some("You are PRX"), "test", "gpt-4o", 0.5).await;
     assert!(result.is_err());
 }
 
@@ -76,7 +76,7 @@ fn request_serializes_with_system_message() {
         messages: vec![
             Message {
                 role: "system".to_string(),
-                content: "You are OpenPRX".to_string(),
+                content: "You are PRX".to_string(),
             },
             Message {
                 role: "user".to_string(),

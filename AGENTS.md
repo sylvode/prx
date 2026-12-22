@@ -1,10 +1,10 @@
-# AGENTS.md — OpenPRX Engineering & Collaboration Protocol
+# AGENTS.md — PRX Engineering & Collaboration Protocol
 
-This document defines the mandatory repository-wide engineering protocol for human developers and autonomous coding agents working in OpenPRX (`github.com/openprx/prx`). Read it alongside [CLAUDE.md](CLAUDE.md) before modifying code, configuration, workflows, or documentation.
+This document defines the mandatory repository-wide engineering protocol for human developers and autonomous coding agents working in PRX (`github.com/sylvode/prx`). Read it alongside [CLAUDE.md](CLAUDE.md) before modifying code, configuration, workflows, or documentation.
 
 ## 1. Architecture Overview
 
-OpenPRX (`openprx`, binary `prx` + `prx-node`) is a Rust-first autonomous agent runtime engineered for deterministic performance, compact binary footprint, strict type safety, and modular extensibility.
+PRX (`openprx`, binary `prx` + `prx-node`) is a Rust-first autonomous agent runtime engineered for deterministic performance, compact binary footprint, strict type safety, and modular extensibility.
 
 Capabilities are extended primarily by implementing narrow domain traits and registering concrete adapters in subsystem factory modules rather than weaving cross-cutting conditionals through core orchestration:
 
@@ -18,7 +18,7 @@ Capabilities are extended primarily by implementing narrow domain traits and reg
 ## 2. Foundational Codebase Realities
 
 1. **Trait-and-factory modularity**: Subsystem contracts isolate provider wire formats, channel transports, storage engines, and tool implementations from `src/agent/` turn orchestration.
-2. **Unrestricted `Full` autonomy with intact security boundaries**: At default `Full` autonomy, OpenPRX executes agent, child-session, cron, Xin, and skill actions without artificial permission gates, while strictly enforcing caller authentication/pairing, AEAD secret protection and log redaction, MAC/witness integrity, and sub-session depth limits (`1`).
+2. **Unrestricted `Full` autonomy with intact security boundaries**: At default `Full` autonomy, PRX executes agent, child-session, cron, Xin, and skill actions without artificial permission gates, while strictly enforcing caller authentication/pairing, AEAD secret protection and log redaction, MAC/witness integrity, and sub-session depth limits (`1`).
 3. **Footprint and build-budget discipline**: Release profiles (`opt-level = "z"`, `lto`, `panic = "abort"`) and minimal crate feature sets are deliberate product constraints; avoid pulling heavy transitive dependencies for minor convenience.
 4. **Public configuration & CLI contracts**: `src/config/schema.rs` and CLI subcommands/flags form user-facing contracts whose behavior must always match `docs/*.md`.
 5. **Parallel worktree isolation**: Multi-lane development cuts isolated module branches from `origin/next` with zero file overlap across concurrent lanes.
@@ -167,7 +167,7 @@ python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 ### 9.1 Privacy & Project-Neutral Placeholders
 
 - Never commit real API keys, bearer tokens, passwords, personal names, personal email addresses, phone numbers, street addresses, or private hostnames anywhere in code, tests, fixtures, docs, or commit messages.
-- Use neutral OpenPRX placeholders whenever actor or host examples are required: `PRXAgent`, `PRXOperator`, `prx_user`, `prx_node`, `prx_workspace`, `example.com`.
+- Use neutral PRX placeholders whenever actor or host examples are required: `PRXAgent`, `PRXOperator`, `prx_user`, `prx_node`, `prx_workspace`, `example.com`.
 - Scrub and anonymize any external reproduction payload prior to staging (`git diff --cached`).
 
 ### 9.2 Human Contributor Attribution on Consolidated PRs

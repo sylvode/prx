@@ -5,7 +5,7 @@ use mail_parser::{Message as ParsedMime, MessageParser, MimeHeaders};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const DEFAULT_OUTBOUND_SUBJECT: &str = "OpenPRX Message";
+const DEFAULT_OUTBOUND_SUBJECT: &str = "PRX Message";
 const FALLBACK_EMPTY_BODY: &str = "(no readable content)";
 const FALLBACK_MISSING_SUBJECT: &str = "(no subject)";
 
@@ -157,10 +157,7 @@ mod tests {
         );
 
         let plain = SendMessage::new("Quick update", "prx_user@example.org");
-        assert_eq!(
-            split_outbound_subject_and_body(&plain),
-            ("OpenPRX Message", "Quick update")
-        );
+        assert_eq!(split_outbound_subject_and_body(&plain), ("PRX Message", "Quick update"));
     }
 
     #[test]

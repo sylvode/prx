@@ -3,7 +3,7 @@
 See [provider management](provider-management.md) for inspection, configuration
 transactions, credential references and recovery.
 
-Browser-based management interface for OpenPRX. Located at `console/` in the repository.
+Browser-based management interface for PRX. Located at `console/` in the repository.
 
 ## Features
 
@@ -52,7 +52,7 @@ differ slightly from the terminal's.
 ## Tech Stack
 
 - Svelte SPA (Vite)
-- Served by the OpenPRX gateway (embedded static files)
+- Served by the PRX gateway (embedded static files)
 
 ## Build
 

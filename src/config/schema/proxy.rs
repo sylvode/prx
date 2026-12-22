@@ -66,7 +66,7 @@ static ENVIRONMENT_SCOPE_WARNED: std::sync::atomic::AtomicBool = std::sync::atom
 pub enum ProxyScope {
     /// Use system environment proxy variables only.
     Environment,
-    /// Apply proxy to all OpenPRX-managed HTTP traffic (default).
+    /// Apply proxy to all PRX-managed HTTP traffic (default).
     #[default]
     Prx,
     /// Apply proxy only to explicitly listed service selectors.

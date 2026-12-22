@@ -1,4 +1,4 @@
-# OpenPRX cargo-deny supply-chain, advisory, and license policy.
+# PRX cargo-deny supply-chain, advisory, and license policy.
 
 [graph] # dependency resolution scope
 all-features = true

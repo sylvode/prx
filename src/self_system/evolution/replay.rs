@@ -627,7 +627,7 @@ async fn run_model_replay_turn(
     negative_block: Option<&str>,
 ) -> Result<(Vec<CandidateToolCall>, String)> {
     let mut system = String::from(
-        "You are running inside an OpenPRX offline transcript replay harness. \
+        "You are running inside an PRX offline transcript replay harness. \
          You must answer the user using ONLY the recorded tool outputs supplied below (zero live tool execution). \
          Return ONLY a JSON object with keys `proposed_tool_calls` (array of {\"tool_name\": string, \"arguments\": object}) \
          and `response` (string).",

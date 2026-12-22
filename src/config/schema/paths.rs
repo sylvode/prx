@@ -80,7 +80,7 @@ pub fn user_home_dir() -> Option<PathBuf> {
     )
 }
 
-/// The default OpenPRX directory under the user's home (`~/.openprx`),
+/// The default PRX directory under the user's home (`~/.openprx`),
 /// without consulting a published `--config-dir`.
 pub fn default_openprx_dir() -> Option<PathBuf> {
     user_home_dir().map(|home| preferred_user_config_dir(&home))
@@ -99,7 +99,7 @@ pub fn expand_home(path: &Path) -> PathBuf {
     }
 }
 
-/// The platform's per-user configuration directory for OpenPRX (for example
+/// The platform's per-user configuration directory for PRX (for example
 /// `~/Library/Application Support/openprx` on macOS), derived from
 /// [`user_home_dir`] in the lib-test binary so no test reaches the real one.
 #[cfg(not(test))]

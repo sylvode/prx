@@ -533,7 +533,7 @@ pub fn needs_topic(content: &str) -> bool {
 
 pub fn infer_project(content: &str) -> Option<String> {
     let lower = content.to_lowercase();
-    // Match the more specific OpenPRX aliases before OpenPR: `openprx`
+    // Match the more specific PRX aliases before OpenPR: `openprx`
     // contains `openpr`, so the reverse order misclassifies PRX topics.
     if lower.contains("prx") || lower.contains("openprx") || lower.contains("vano") {
         return Some("prx".to_string());

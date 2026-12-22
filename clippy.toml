@@ -1,4 +1,4 @@
-# Clippy lint thresholds and type restrictions — OpenPRX production standard
+# Clippy lint thresholds and type restrictions — PRX production standard
 
 cognitive-complexity-threshold = 25
 too-many-arguments-threshold = 8
@@ -26,4 +26,4 @@ disallowed-types = [
     { path = "std::sync::RwLock", reason = "Use parking_lot::RwLock" },
 ]
 
-doc-valid-idents = ["LLM", "AI", "API", "PRX", "OpenPRX", "SDK", "UUID", "URL", "WASM", "MCP", "WAF", "YARA", "GPIO", "STM32", "OTLP", "IMAP", "SMTP", "OAuth", "WhatsApp", "WebSocket", ".."]
+doc-valid-idents = ["LLM", "AI", "API", "PRX", "SDK", "UUID", "URL", "WASM", "MCP", "WAF", "YARA", "GPIO", "STM32", "OTLP", "IMAP", "SMTP", "OAuth", "WhatsApp", "WebSocket", ".."]

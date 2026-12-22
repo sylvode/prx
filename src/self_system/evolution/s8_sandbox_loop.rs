@@ -1335,7 +1335,7 @@ async fn synthesize_round_diff(
 
     let (lesson_block, negative_block) = render_s8_memory_context(&config.workspace_dir, request);
 
-    let system = "You are OpenPRX's S8 sandbox code proposer. Output ONLY a valid unified diff (`--- a/<path>` / `+++ b/<path>` / `@@ ... @@`) that applies cleanly and passes the verification criteria. Never include prose outside the diff.";
+    let system = "You are PRX's S8 sandbox code proposer. Output ONLY a valid unified diff (`--- a/<path>` / `+++ b/<path>` / `@@ ... @@`) that applies cleanly and passes the verification criteria. Never include prose outside the diff.";
     let mut prompt = format!(
         "Round: {round}\nTitle: {}\nGoal: {}\nVerification command: {}\nRepository tracked files:\n{}\n{}",
         request.title,

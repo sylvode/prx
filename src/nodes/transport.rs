@@ -111,8 +111,8 @@ impl NodeTransport for H2Transport {
                 let ts = Utc::now().timestamp();
                 let signature = Self::sign(secret, ts, &body)?;
                 req = req
-                    .header("X-OpenPRX-Timestamp", ts.to_string())
-                    .header("X-OpenPRX-Signature", signature);
+                    .header("X-PRX-Timestamp", ts.to_string())
+                    .header("X-PRX-Signature", signature);
             }
 
             match req.send().await {

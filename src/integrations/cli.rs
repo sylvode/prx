@@ -88,7 +88,7 @@ fn render_entry_detail(cfg: &Config, requested_name: &str) -> anyhow::Result<()>
         }
     } else if raw_status == IntegrationStatus::Planned {
         println!("  This integration is planned.");
-        println!("  Track progress: https://github.com/openprx/prx");
+        println!("  Track progress: https://github.com/sylvode/prx");
     }
 
     println!();

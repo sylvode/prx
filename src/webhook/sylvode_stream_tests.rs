@@ -58,7 +58,7 @@ fn sample_event_json(spec: &str, id: &str, event_type: &str, project_key: Option
         serde_json::json!({
             "id": "11111111-1111-4111-8111-111111111111",
             "key": key,
-            "name": "OpenPRX"
+            "name": "PRX"
         })
     });
     serde_json::json!({

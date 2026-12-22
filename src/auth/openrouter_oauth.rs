@@ -81,7 +81,7 @@ pub async fn receive_loopback_code(listener: TcpListener, timeout: Duration) -> 
         })
         .filter(|code| !code.is_empty())
         .ok_or_else(|| anyhow::anyhow!("OpenRouter callback is missing code"))?;
-    let body = "<html><body><h2>OpenPRX OpenRouter login complete</h2><p>You can close this tab.</p></body></html>";
+    let body = "<html><body><h2>PRX OpenRouter login complete</h2><p>You can close this tab.</p></body></html>";
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()

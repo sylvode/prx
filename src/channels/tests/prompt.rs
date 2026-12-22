@@ -199,7 +199,7 @@ fn prompt_injects_workspace_files() {
     assert!(prompt.contains("### SOUL.md"), "missing SOUL.md header");
     assert!(prompt.contains("Be helpful"), "missing SOUL content");
     assert!(prompt.contains("### IDENTITY.md"), "missing IDENTITY.md");
-    assert!(prompt.contains("Name: OpenPRX"), "missing IDENTITY content");
+    assert!(prompt.contains("Name: PRX"), "missing IDENTITY content");
     assert!(prompt.contains("### USER.md"), "missing USER.md");
     assert!(prompt.contains("### AGENTS.md"), "missing AGENTS.md");
     assert!(prompt.contains("### TOOLS.md"), "missing TOOLS.md");
@@ -441,7 +441,7 @@ fn prompt_empty_files_skipped() {
 
 #[test]
 fn channel_log_truncation_is_utf8_safe_for_multibyte_text() {
-    let msg = "Hello from OpenPRX 🌍. Current status is healthy, and café-style UTF-8 text stays safe in logs.";
+    let msg = "Hello from PRX 🌍. Current status is healthy, and café-style UTF-8 text stays safe in logs.";
 
     // Reproduces the production crash path where channel logs truncate at 80 chars.
     let result = std::panic::catch_unwind(|| crate::util::truncate_with_ellipsis(msg, 80));

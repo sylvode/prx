@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2021"
 description = "CLI tool for managing PRX WASM plugins"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/openprx/prx"
+repository = "https://github.com/sylvode/prx"
 
 [[bin]]
 name = "prx-plugin"

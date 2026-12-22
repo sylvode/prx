@@ -12,9 +12,9 @@ package main
 import (
 	"unsafe"
 
-	"github.com/openprx/prx-pdk-go/host/config"
-	"github.com/openprx/prx-pdk-go/host/events"
-	"github.com/openprx/prx-pdk-go/host/log"
+	"github.com/sylvode/prx-pdk-go/host/config"
+	"github.com/sylvode/prx-pdk-go/host/events"
+	"github.com/sylvode/prx-pdk-go/host/log"
 )
 
 // ── Plugin exports ────────────────────────────────────────────────────────────

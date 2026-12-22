@@ -73,7 +73,7 @@ async fn seeded_corpus_recall_and_large_batch_search_return_matching_records() -
             ("toolchain", "Primary runtime written in Rust 2024", CoreCat),
             ("ide_setup", "Editor configured with rust-analyzer LSP", CoreCat),
             ("schedule", "Operations window runs in UTC+4 timezone", CoreCat),
-            ("active_work", "Building OpenPRX autonomous agent runtime", DailyCat),
+            ("active_work", "Building PRX autonomous agent runtime", DailyCat),
             ("legacy_script", "Archived analytics job written in Python", DailyCat),
             (
                 "container_ops",

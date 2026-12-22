@@ -2,7 +2,7 @@
 
 Go / TinyGo Plugin Development Kit for PRX WASM plugins.
 
-Module: `github.com/openprx/prx-pdk-go`
+Module: `github.com/sylvode/prx-pdk-go`
 
 ---
 
@@ -62,7 +62,7 @@ tinygo build \
 ```bash
 mkdir my-hash-tool && cd my-hash-tool
 go mod init github.com/myorg/my-hash-tool
-go get github.com/openprx/prx-pdk-go@latest
+go get github.com/sylvode/prx-pdk-go@latest
 ```
 
 2. **Write the plugin** (`main.go`)
@@ -75,8 +75,8 @@ import (
     "encoding/hex"
     "unsafe"
 
-    "github.com/openprx/prx-pdk-go/host/log"
-    "github.com/openprx/prx-pdk-go/host/config"
+    "github.com/sylvode/prx-pdk-go/host/log"
+    "github.com/sylvode/prx-pdk-go/host/config"
 )
 
 //go:wasmexport get-spec
@@ -134,7 +134,7 @@ tinygo build -target wasm32-wasip2 -scheduler none -o plugin.wasm .
 ### `host/log` - Structured Logging
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/log"
+import "github.com/sylvode/prx-pdk-go/host/log"
 
 log.Trace("verbose detail")
 log.Debug("debug info")
@@ -150,7 +150,7 @@ WIT: `prx:host/log@0.1.0`
 ### `host/config` - Plugin Configuration
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/config"
+import "github.com/sylvode/prx-pdk-go/host/config"
 
 // Get a required value (returns "", false if missing).
 val, ok := config.Get("api_key")
@@ -171,7 +171,7 @@ WIT: `prx:host/config@0.1.0`
 ### `host/kv` - Key-Value Storage
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/kv"
+import "github.com/sylvode/prx-pdk-go/host/kv"
 
 // Raw bytes.
 _ = kv.Set("key", []byte("value"))
@@ -200,7 +200,7 @@ WIT: `prx:host/kv@0.1.0`
 ### `host/events` - Event Bus
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/events"
+import "github.com/sylvode/prx-pdk-go/host/events"
 
 // Publish (payload must be valid JSON, max 64 KB).
 err := events.Publish("weather.update", `{"city":"Berlin","temp":22}`)
@@ -222,7 +222,7 @@ WIT: `prx:host/events@0.1.0`
 ### `host/http` - Outbound HTTP
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/http"
+import "github.com/sylvode/prx-pdk-go/host/http"
 
 headers := [][2]string{{"Accept", "application/json"}}
 
@@ -242,7 +242,7 @@ WIT: `prx:host/http-outbound@0.1.0`
 ### `host/clock` - Current Time
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/clock"
+import "github.com/sylvode/prx-pdk-go/host/clock"
 
 ms  := clock.NowMs()   // Unix milliseconds (uint64)
 sec := clock.NowSec()  // Unix seconds (uint64)
@@ -256,7 +256,7 @@ Implemented via TinyGo's WASI Preview 2 `time.Now()` - no custom host import req
 ### `host/memory` - Long-Term Memory
 
 ```go
-import "github.com/openprx/prx-pdk-go/host/memory"
+import "github.com/sylvode/prx-pdk-go/host/memory"
 
 // Store a memory entry. Returns the entry ID.
 id, err := memory.Store("User prefers dark mode", "preference")
@@ -274,7 +274,7 @@ WIT: `prx:host/memory@0.1.0`
 
 ---
 
-### Types (`github.com/openprx/prx-pdk-go`)
+### Types (`github.com/sylvode/prx-pdk-go`)
 
 | Type | Description |
 |------|-------------|

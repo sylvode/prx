@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://openprx.dev/schema/models-v1.json",
+  "$id": "https://sylvode.org/schema/models-v1.json",
   "title": "PRX embedded model catalog",
   "type": "object",
   "additionalProperties": false,

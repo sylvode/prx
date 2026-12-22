@@ -20,7 +20,7 @@ pub fn run_ingress(config: &Config) -> anyhow::Result<()> {
 pub fn diagnose_ingress(config: &Config) -> DoctorReport {
     let mut items = Vec::new();
     check_ingress(config, &mut items);
-    DoctorReport::new("OpenPRX Doctor - Ingress", items)
+    DoctorReport::new("PRX Doctor - Ingress", items)
 }
 
 /// The recovery-authority line of the full `prx doctor` report.

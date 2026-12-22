@@ -85,7 +85,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
 // every operation calls the library's `config::manage` service in-process.
 
 
-/// `OpenPRX` - 100% Rust. 100% Agnostic. Your AI, your rules.
+/// `PRX` - 100% Rust. 100% Agnostic. Your AI, your rules.
 #[derive(Parser, Debug)]
 #[command(name = "prx")]
 #[command(author = "g1e2x87")]
@@ -597,9 +597,9 @@ Examples:
     #[command(long_about = "\
 Start the long-running autonomous daemon.
 
-Launches the full OpenPRX runtime: gateway server, all configured \
+Launches the full PRX runtime: gateway server, all configured \
 channels (Telegram, Discord, Slack, etc.), heartbeat monitor, and \
-the cron scheduler. This is the recommended way to run OpenPRX in \
+the cron scheduler. This is the recommended way to run PRX in \
 production or as an always-on assistant.
 
 Use 'prx service install' to register the daemon as an OS \
@@ -827,7 +827,7 @@ Examples:
     #[command(long_about = "\
 Manage communication channels.
 
-Add, remove, list, and health-check channels that connect OpenPRX \
+Add, remove, list, and health-check channels that connect PRX \
 to messaging platforms. Supported channel types: telegram, discord, \
 slack, whatsapp, wacli, imessage, and email.
 
@@ -880,7 +880,7 @@ Examples:
 
     /// Manage configuration
     #[command(long_about = "\
-Manage OpenPRX configuration.
+Manage PRX configuration.
 
 Inspect and export configuration settings. Use 'schema' to dump \
 the full JSON Schema for the config file, which documents every \

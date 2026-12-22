@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # D-070, D-071, D-072: no test may read or write the real ~/.openprx, the
-# per-user OpenPRX platform config directory, or another tool's credential
+# per-user PRX platform config directory, or another tool's credential
 # store (~/.claude, ~/.qwen, ~/.codex, ~/.gemini, ~/.aws).
 #
 # Runs `cargo test <args>` with HOME pointed at a fresh guard home that holds
@@ -111,7 +111,7 @@ canary_address="192.0.2.1"
 
 # Locations under a home that tests must never touch, relative to the home.
 # The platform config directory is where `directories::ProjectDirs` puts
-# OpenPRX's per-user config (the Copilot token cache): macOS and Linux forms.
+# PRX's per-user config (the Copilot token cache): macOS and Linux forms.
 protected=(
     ".openprx"
     ".claude"

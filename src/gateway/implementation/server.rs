@@ -460,7 +460,7 @@ async fn run_gateway_inner(
         }
     }
 
-    println!("🦀 OpenPRX Gateway listening on http://{display_addr}");
+    println!("🦀 PRX Gateway listening on http://{display_addr}");
     if let Some(ref url) = tunnel_url {
         println!("  🌐 Public URL: {url}");
     }

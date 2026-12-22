@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX Markdown lint gate with changed-line filtering when BASE_SHA is available.
+# PRX Markdown lint gate with changed-line filtering when BASE_SHA is available.
 set -o errexit -o nounset -o pipefail
 
 diff_base="${BASE_SHA:-}"

@@ -1,4 +1,4 @@
-# OpenPRX synchronized Rust compiler pin (verified by scripts/ci/rust_toolchain_sync_gate.sh).
+# PRX synchronized Rust compiler pin (verified by scripts/ci/rust_toolchain_sync_gate.sh).
 [toolchain] # rustup toolchain table
 channel = "1.100.1" # exact stable compiler version
 components = ["clippy", "rustfmt"] # lint and formatting tools

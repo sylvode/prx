@@ -3,10 +3,10 @@
 // # Quick Start
 //
 //	import (
-//	    pdk "github.com/openprx/prx-pdk-go"
-//	    "github.com/openprx/prx-pdk-go/host/log"
-//	    "github.com/openprx/prx-pdk-go/host/config"
-//	    "github.com/openprx/prx-pdk-go/host/kv"
+//	    pdk "github.com/sylvode/prx-pdk-go"
+//	    "github.com/sylvode/prx-pdk-go/host/log"
+//	    "github.com/sylvode/prx-pdk-go/host/config"
+//	    "github.com/sylvode/prx-pdk-go/host/kv"
 //	)
 //
 //	func init() {

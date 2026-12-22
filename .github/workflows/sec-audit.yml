@@ -1,4 +1,4 @@
-# OpenPRX supply-chain, license, advisory, and scheduled dynamic analysis workflow.
+# PRX supply-chain, license, advisory, and scheduled dynamic analysis workflow.
 name: Sec Audit # required exact workflow display name for release_gate.py
 
 on: # security pipeline triggers

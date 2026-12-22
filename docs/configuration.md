@@ -1,6 +1,6 @@
 # Configuration
 
-OpenPRX uses `~/.openprx/config.toml` as the main configuration file.
+PRX uses `~/.openprx/config.toml` as the main configuration file.
 
 Turn work has several independent owners. Do not treat the advisory decision
 engine as owning everything:
@@ -2369,7 +2369,7 @@ destination field by field:
 
 ```toml
 [providers]
-# Send `HTTP-Referer: https://github.com/openprx/prx` and `X-Title: OpenPRX`
+# Send `HTTP-Referer: https://github.com/sylvode/prx` and `X-Title: PRX`
 # to OpenRouter and to `custom:` OpenAI-compatible endpoints. `false` removes
 # both headers everywhere; the `User-Agent: prx/<version>` header stays.
 app_identification = true
@@ -2708,7 +2708,7 @@ something other than a string, or an object with none of the accepted keys.
 
 Bounds: stdout is read up to 64 KiB, and more than that is a failure. Each
 contribution is redacted for secrets and then cut to 8,000 characters, with
-the suffix ` [truncated by PRX]`. A context action has no veto: no key stops
+the suffix `[truncated by PRX]` (preceded by a space). A context action has no veto: no key stops
 a turn or a tool call.
 
 A context action that times out (its `timeout_ms`, default the file's

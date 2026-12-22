@@ -1,5 +1,5 @@
 // Verify that pull requests touching `.github/workflows/**` are authored or approved
-// by an allowlisted OpenPRX workflow owner.
+// by an allowlisted PRX workflow owner.
 
 const DEFAULT_WORKFLOW_OWNERS = ["g1e2x87"];
 

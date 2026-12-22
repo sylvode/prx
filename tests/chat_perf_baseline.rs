@@ -244,9 +244,9 @@ fn write_baseline_doc(
         return Ok(());
     }
     let content = format!(
-        "# OpenPRX Performance Baseline\n\
+        "# PRX Performance Baseline\n\
 \n\
-This document records the OpenPRX Pure-mode 100-turn baseline performance numbers as the first v0.4.0 reference.\n\
+This document records the PRX Pure-mode 100-turn baseline performance numbers as the first v0.4.0 reference.\n\
 \n\
 ## Measurement method\n\
 \n\

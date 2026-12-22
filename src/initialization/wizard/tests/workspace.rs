@@ -206,10 +206,7 @@ async fn scaffold_uses_defaults_for_empty_context() {
     scaffold_workspace(tmp.path(), &ctx).unwrap();
 
     let identity = tokio::fs::read_to_string(tmp.path().join("IDENTITY.md")).await.unwrap();
-    assert!(
-        identity.contains("**Name:** OpenPRX"),
-        "should default agent name to OpenPRX"
-    );
+    assert!(identity.contains("**Name:** PRX"), "should default agent name to PRX");
 
     let user_md = tokio::fs::read_to_string(tmp.path().join("USER.md")).await.unwrap();
     assert!(user_md.contains("**Name:** User"), "should default user name to User");
@@ -440,7 +437,7 @@ async fn scaffold_handles_special_characters_in_names() {
     let tmp = TempDir::new().unwrap();
     let ctx = ProjectContext {
         user_name: "José María".into(),
-        agent_name: "OpenPRX-v2".into(),
+        agent_name: "PRX-v2".into(),
         timezone: "Europe/Madrid".into(),
         communication_style: "Be direct.".into(),
     };
@@ -450,7 +447,7 @@ async fn scaffold_handles_special_characters_in_names() {
     assert!(user_md.contains("José María"));
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
-    assert!(soul.contains("OpenPRX-v2"));
+    assert!(soul.contains("PRX-v2"));
 }
 
 // ── scaffold_workspace: full personalization round-trip ─────

@@ -3,7 +3,7 @@
 See [provider management](provider-management.md) for inspection, configuration
 transactions, credential references and recovery.
 
-OpenPRX supports native and OpenAI-compatible LLM providers with model routing,
+PRX supports native and OpenAI-compatible LLM providers with model routing,
 ordered fallback, token refresh, streaming, tools, and usage attribution. Every
 outbound provider auth and API request sends `User-Agent: prx/<package version>`
 from the Cargo package version. OpenRouter and `custom:` OpenAI-compatible
@@ -101,29 +101,29 @@ setting remains adapter-owned.
 
 ## Tensvode (`tv` / `tv-train`) — Sylvode Privacy Family Local Runtime
 
-[Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`) is OpenPRX's sister pure-Rust inference and training engine in the **Sylvode** product family, built specifically for **privacy-first and air-gapped AI**:
+[Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`) is PRX's sister pure-Rust inference and training engine in the **Sylvode** product family, built specifically for **privacy-first and air-gapped AI**:
 
 - **Zero Cloud Exposure**: `tensvode` is a built-in local provider (`default_provider = "tensvode"`, default endpoint `http://127.0.0.1:18080/v1`) that requires no API key on loopback and sends zero telemetry or user content outside the host.
-- **Shared Rust Safety & Encryption Guarantees**: Like OpenPRX, Tensvode enforces workspace-wide `unsafe_code = "deny"`, `unwrap_used = "deny"`, and `expect_used = "deny"`, runs with zero vendor SDK build dependencies across Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, and CPU, and supports ChaCha20-Poly1305 AEAD encrypted NVMe KV persistence alongside `IsolationDomainId` multi-tenant KV partitioning.
+- **Shared Rust Safety & Encryption Guarantees**: Like PRX, Tensvode enforces workspace-wide `unsafe_code = "deny"`, `unwrap_used = "deny"`, and `expect_used = "deny"`, runs with zero vendor SDK build dependencies across Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, and CPU, and supports ChaCha20-Poly1305 AEAD encrypted NVMe KV persistence alongside `IsolationDomainId` multi-tenant KV partitioning.
 - **Purpose-Built for Long-Running PRX Agent Loops**:
   - Real-time SSE streaming with incremental `delta.tool_calls`, `reasoning_content`, and full JSON Schema finite-state-machine (FSM) constrained decoding so local models emit schema-valid PRX tool arguments.
   - Sub-millisecond GPU Blit prefix snapshots (`99.8%` prefix KV cache reuse at 32K context) and multi-slot concurrent scheduling accelerate multi-turn coding sessions and parallel `sessions_spawn` / `spawn_batch` OS child processes.
-- **Hybrid Tiering & Private Weight Evolution (`tv-train`)**: Configure `tensvode` either as your primary air-gapped provider or as a named local worker (`[agents.local_worker] provider = "tensvode"`) paired with a cloud planner. Verified OpenPRX trajectories and `auto-distill` lessons can be exported to `tv-train` for private local SFT/LoRA fine-tuning, keeping proprietary code and workflows strictly on-premise.
+- **Hybrid Tiering & Private Weight Evolution (`tv-train`)**: Configure `tensvode` either as your primary air-gapped provider or as a named local worker (`[agents.local_worker] provider = "tensvode"`) paired with a cloud planner. Verified PRX trajectories and `auto-distill` lessons can be exported to `tv-train` for private local SFT/LoRA fine-tuning, keeping proprietary code and workflows strictly on-premise.
 
 ```sh
-# Start local Tensvode server on loopback (port 18080 matches OpenPRX's default)
+# Start local Tensvode server on loopback (port 18080 matches PRX's default)
 tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
 
-# Configure OpenPRX to use Tensvode natively
+# Configure PRX to use Tensvode natively
 prx init --provider tensvode --model <served-model-id> --native-tools
 prx chat
 ```
 
 ### Explicit Endpoint Override (`:18080` vs `:8080`) & J1 Model Identity Lock
 
-OpenPRX defaults `tensvode` (`tv`) to `http://127.0.0.1:18080/v1`, whereas standalone `tv serve` defaults to port `8080` and falls back to the built-in `"tensvode-tier0"` (`backend: "tier0"`) demo backend if started without `--model`. To prevent silent misrouting or scoring against a demo/swapped model:
+PRX defaults `tensvode` (`tv`) to `http://127.0.0.1:18080/v1`, whereas standalone `tv serve` defaults to port `8080` and falls back to the built-in `"tensvode-tier0"` (`backend: "tier0"`) demo backend if started without `--model`. To prevent silent misrouting or scoring against a demo/swapped model:
 
-- **Endpoint Resolution Priority**: OpenPRX resolves the Tensvode `/v1` base URL in strict order and normalizes trailing `/v1` automatically (so `http://127.0.0.1:8080`, `http://127.0.0.1:8080/`, and `http://127.0.0.1:8080/v1` all address `http://127.0.0.1:8080/v1`):
+- **Endpoint Resolution Priority**: PRX resolves the Tensvode `/v1` base URL in strict order and normalizes trailing `/v1` automatically (so `http://127.0.0.1:8080`, `http://127.0.0.1:8080/`, and `http://127.0.0.1:8080/v1` all address `http://127.0.0.1:8080/v1`):
   1. Explicit `api_url` / endpoint override in configuration (for example `api_url = "http://127.0.0.1:8080/v1"` or `"http://127.0.0.1:18080/v1"`).
   2. `PRX_TENSVODE_BASE_URL` environment variable.
   3. `TENSVODE_BASE_URL` environment variable.

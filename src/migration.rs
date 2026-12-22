@@ -169,7 +169,7 @@ async fn import_openclaw_workspace(cfg: &Config, explicit_root: Option<PathBuf>,
     }
     if refers_to_same_directory(&origin_root, &cfg.workspace_dir) {
         return Err(anyhow!(
-            "refusing in-place migration when source and OpenPRX workspace resolve to the same directory"
+            "refusing in-place migration when source and PRX workspace resolve to the same directory"
         ));
     }
 

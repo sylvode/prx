@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repository = "openprx/prx"
+$Repository = "sylvode/prx"
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $localAppData = [Environment]::GetFolderPath("LocalApplicationData")

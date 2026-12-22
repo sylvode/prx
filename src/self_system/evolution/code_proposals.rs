@@ -412,7 +412,7 @@ async fn draft_patch_with_evolution_model(
     .ok()
     .flatten();
 
-    let system = "You are OpenPRX's S8 controlled source-code proposer. Output ONLY a valid unified diff (`--- a/<path>` / `+++ b/<path>` / `@@ ... @@`) touching ONLY the listed target files. Never include prose outside the diff.";
+    let system = "You are PRX's S8 controlled source-code proposer. Output ONLY a valid unified diff (`--- a/<path>` / `+++ b/<path>` / `@@ ... @@`) touching ONLY the listed target files. Never include prose outside the diff.";
     let mut prompt = format!(
         "Title: {}\nHypothesis: {}\nEvidence:\n- {}\nTarget files: {}\n{}\n\
          Produce a minimal, exact unified diff that applies cleanly to the target files above.",

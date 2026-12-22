@@ -18,7 +18,7 @@ const MAX_CLOCK_HOUR: u8 = 23;
 const INITIAL_HEARTBEAT_DOCUMENT: &str = concat!(
     "# Periodic Tasks\n\n",
     "# List recurring tasks below using `- ` Markdown bullets (one task per line).\n",
-    "# OpenPRX reconciles active bullets into recurring system tasks.\n",
+    "# PRX reconciles active bullets into recurring system tasks.\n",
     "#\n",
     "# Examples:\n",
     "# - Summarize unread priority messages\n",

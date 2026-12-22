@@ -69,7 +69,7 @@ pub fn scaffold_workspace(workspace_dir: &Path, ctx: &ProjectContext) -> Result<
 pub fn default_context() -> ProjectContext {
     ProjectContext {
         user_name: std::env::var("USER").unwrap_or_else(|_| "User".into()),
-        agent_name: "OpenPRX".into(),
+        agent_name: "PRX".into(),
         timezone: "UTC".into(),
         communication_style:
             "Be candid, sincere, concise, and lightly humorous. Distill results clearly and use 0-2 natural emojis only when they help tone."

@@ -383,7 +383,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
         .max(OPTIONAL_HEALTH_TTL_SECONDS);
     register_optional_component("heartbeat", "xin", true, heartbeat_ttl);
 
-    println!("🧠 OpenPRX daemon started");
+    println!("🧠 PRX daemon started");
     let gw_url = format!("http://{host}:{port}");
     println!("   Gateway:  {gw_url}");
     println!(

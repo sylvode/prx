@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-pub(super) const DEFAULT_CODEX_INSTRUCTIONS: &str = "You are OpenPRX, a concise and helpful coding assistant.";
+pub(super) const DEFAULT_CODEX_INSTRUCTIONS: &str = "You are PRX, a concise and helpful coding assistant.";
 
 #[derive(Debug, Serialize)]
 pub(super) struct ResponsesRequest {

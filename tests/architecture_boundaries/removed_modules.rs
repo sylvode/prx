@@ -55,9 +55,7 @@ fn removed_modules_text_references_are_allowlisted() {
             if relative == Path::new("CHANGELOG.md") {
                 continue;
             }
-            if relative == Path::new("src/skills/discovery.rs")
-                && line.contains(&["OpenPRX-Skill", "Forge/0.1"].concat())
-            {
+            if relative == Path::new("src/skills/discovery.rs") && line.contains(&["PRX-Skill", "Forge/0.1"].concat()) {
                 discovery_lines.push(index + 1);
                 continue;
             }

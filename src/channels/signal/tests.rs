@@ -849,11 +849,11 @@ fn process_envelope_contacts_only_not_dropped() {
             message: None,
             timestamp: Some(1_700_000_000_500),
             contacts: Some(serde_json::json!([{
-                "name": "OpenPRXOperator",
+                "name": "PRXOperator",
                 "number": [{"value": "+8613712345678"}]
             }])),
             contact_message: Some(serde_json::json!({
-                "name": "OpenPRXAgent",
+                "name": "PRXAgent",
                 "number": [{"value": "+12025550123"}]
             })),
             ..Default::default()

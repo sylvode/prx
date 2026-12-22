@@ -436,7 +436,7 @@ impl TelegramChannel {
                         tracing::info!(identity = %account_id, "Telegram: paired and persisted account");
                         let _ = self
                             .send(&SendMessage::new(
-                                "✅ Telegram account bound. You can message OpenPRX now.",
+                                "✅ Telegram account bound. You can message PRX now.",
                                 chat_id,
                             ))
                             .await;

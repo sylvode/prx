@@ -151,7 +151,7 @@ fn apply_auth_uses_x_api_key_for_regular_tokens() {
 async fn chat_with_system_fails_without_key() {
     let p = AnthropicProvider::new(None);
     let result = p
-        .chat_with_system(Some("You are OpenPRX"), "hello", "claude-3-opus", 0.7)
+        .chat_with_system(Some("You are PRX"), "hello", "claude-3-opus", 0.7)
         .await;
     assert!(result.is_err());
 }
@@ -179,7 +179,7 @@ fn chat_request_serializes_with_system() {
     let req = ChatRequest {
         model: "claude-3-opus".to_string(),
         max_tokens: 4096,
-        system: Some("You are OpenPRX".to_string()),
+        system: Some("You are PRX".to_string()),
         messages: vec![Message {
             role: "user".to_string(),
             content: "hello".to_string(),
@@ -187,7 +187,7 @@ fn chat_request_serializes_with_system() {
         temperature: 0.7,
     };
     let json = serde_json::to_string(&req).unwrap();
-    assert!(json.contains("\"system\":\"You are OpenPRX\""));
+    assert!(json.contains("\"system\":\"You are PRX\""));
 }
 
 #[test]

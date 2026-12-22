@@ -35,7 +35,7 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-prx-pdk = { git = "https://github.com/openprx/openprx", subdirectory = "pdk/rust/prx-pdk" }
+prx-pdk = { git = "https://github.com/sylvode/prx", subdirectory = "pdk/rust/prx-pdk" }
 wit-bindgen = { version = "0.51", default-features = false, features = ["macros"] }
 
 [package.metadata.component]

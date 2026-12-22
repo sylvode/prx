@@ -75,7 +75,7 @@ mod root_config {
     #[derive(Clone, Deserialize, JsonSchema, Serialize)]
     #[schemars(
         rename = "Config",
-        description = "Top-level OpenPRX configuration, loaded from `config.toml`.\n\nResolution order: `OPENPRX_WORKSPACE` (legacy: `OPENPRX_WORKSPACE`) env\n→ `active_workspace.toml` marker\n→ `~/.openprx/config.toml` (fallback `~/.openprx/config.toml`)."
+        description = "Top-level PRX configuration, loaded from `config.toml`.\n\nResolution order: `OPENPRX_WORKSPACE` (legacy: `OPENPRX_WORKSPACE`) env\n→ `active_workspace.toml` marker\n→ `~/.openprx/config.toml` (fallback `~/.openprx/config.toml`)."
     )]
     pub struct RootConfig {
         /// Resolved runtime workspace directory (in-memory only).

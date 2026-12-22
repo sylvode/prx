@@ -1,6 +1,6 @@
-# OpenPRX structured capability proposal form.
+# PRX structured capability proposal form.
 name: Feature Request # enhancement template
-description: Propose a new capability or architectural improvement for OpenPRX
+description: Propose a new capability or architectural improvement for PRX
 title: "[Feature]: " # issue title prefix
 labels: ["enhancement"] # default triage label
 body: # form fields

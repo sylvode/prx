@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX local pre-commit secret guard (activate via: git config core.hooksPath .githooks).
+# PRX local pre-commit secret guard (activate via: git config core.hooksPath .githooks).
 set -o errexit -o nounset -o pipefail
 
 if type -P gitleaks >/dev/null 2>&1; then

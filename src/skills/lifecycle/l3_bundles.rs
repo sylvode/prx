@@ -418,7 +418,7 @@ async fn maybe_synthesize_mcp_python_with_model(
         )
         .ok()
         .flatten();
-        let system = "You synthesize pure-logic Python 3 stdlib stdio JSON-RPC 2.0 MCP servers for OpenPRX. \
+        let system = "You synthesize pure-logic Python 3 stdlib stdio JSON-RPC 2.0 MCP servers for PRX. \
                       Output ONLY raw Python source code with zero prose. \
                       Must support `--self-test` printing a single JSON object and stdio JSON-RPC 2.0 `initialize`, \
                       `tools/list`, and `tools/call`. Never import subprocess, socket, urllib, http.client, ctypes, \
@@ -508,7 +508,7 @@ fn build_multifile_skill_md(
          \n\
          ## Origin\n\
          \n\
-         - Synthesized by OpenPRX L3 Multi-File Executable Skill Synthesis (`MissingSkill`).\n\
+         - Synthesized by PRX L3 Multi-File Executable Skill Synthesis (`MissingSkill`).\n\
          - Source pattern: `{}` (`task_family = {}`, `distinct_tasks = {}`).\n\
          \n\
          ## Layout & Tools\n\
@@ -558,7 +558,7 @@ fn build_mcp_skill_md(
          \n\
          ## Origin\n\
          \n\
-         - Synthesized by OpenPRX L3 Local Stdio MCP Skill Synthesis (`MissingSkill`).\n\
+         - Synthesized by PRX L3 Local Stdio MCP Skill Synthesis (`MissingSkill`).\n\
          - Source pattern: `{}` (`task_family = {}`, `distinct_tasks = {}`).\n\
          \n\
          ## MCP Transport & Files\n\

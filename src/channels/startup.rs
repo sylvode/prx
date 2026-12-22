@@ -602,7 +602,7 @@ pub async fn start_channels_with_config(
         let _ = handle.set(&tools_registry);
     }
 
-    println!("🦀 OpenPRX Channel Server");
+    println!("🦀 PRX Channel Server");
     println!("  🤖 Model:    {model}");
     let effective_backend =
         memory::effective_memory_backend_name(&config.memory.backend, Some(&config.storage.provider.config));

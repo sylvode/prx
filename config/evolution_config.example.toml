@@ -1,4 +1,4 @@
-# OpenPRX Evolution Configuration Example
+# PRX Evolution Configuration Example
 # Copy to workspace/evolution_config.toml and adjust as needed.
 
 [runtime]

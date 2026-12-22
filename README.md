@@ -1,10 +1,10 @@
-# OpenPRX
+# PRX
 
-Self-hosted, privacy-first autonomous AI runtime built in pure Rust. Single binary, model-neutral, multi-channel, multi-process, with built-in online self-evolution — part of the **[Sylvode](https://sylvode.org)** open-source family alongside [Tensvode](https://github.com/sylvode/tensvode) (`tv`), [Ramflux](https://github.com/ramfluxhq/ramflux) (`rf`), [Sylvode](https://github.com/openprx/sylvode) (`sv`), [Fluxpeer](https://github.com/fluxpeer/fluxpeer) (`fp`), [PRX-SD](https://github.com/openprx/prx-sd), [PRX-WAF](https://github.com/openprx/prx-waf), and [Fenfa](https://github.com/openprx/fenfa).
+Self-hosted, privacy-first autonomous AI runtime built in pure Rust. Single binary, model-neutral, multi-channel, multi-process, with built-in online self-evolution — part of the **[Sylvode](https://sylvode.org)** open-source family alongside [Tensvode](https://github.com/sylvode/tensvode) (`tv`), [Ramflux](https://github.com/ramfluxhq/ramflux) (`rf`), [Sylvode](https://github.com/sylvode/sylvode) (`sv`), [Fluxpeer](https://github.com/fluxpeer/fluxpeer) (`fp`), [SD](https://github.com/sylvode/sd), [WAF](https://github.com/sylvode/waf), and [Dist](https://github.com/sylvode/dist).
 
 ## Highlights
 
-- **Built for Privacy (Sylvode Family)** — Designed to run as part of the [Sylvode](https://sylvode.org) self-hosted privacy stack: local Rust inference & private training via [Tensvode](https://github.com/sylvode/tensvode) (`--provider tensvode`), end-to-end encrypted human/agent messaging via [Ramflux](https://github.com/ramfluxhq/ramflux), project governance & task delivery via [Sylvode](https://github.com/openprx/sylvode), and private WireGuard-compatible mesh networking via [Fluxpeer](https://github.com/fluxpeer/fluxpeer).
+- **Built for Privacy (Sylvode Family)** — Designed to run as part of the [Sylvode](https://sylvode.org) self-hosted privacy stack: local Rust inference & private training via [Tensvode](https://github.com/sylvode/tensvode) (`--provider tensvode`), end-to-end encrypted human/agent messaging via [Ramflux](https://github.com/ramfluxhq/ramflux), project governance & task delivery via [Sylvode](https://github.com/sylvode/sylvode), and private WireGuard-compatible mesh networking via [Fluxpeer](https://github.com/fluxpeer/fluxpeer).
 - **Broad LLM provider catalog & resilient streaming** — First-class `tensvode` (`tv`), Anthropic (Console API key), OpenAI, Google Gemini (API key), Qwen/DashScope, DeepSeek, Ollama, AWS Bedrock, GLM, OpenAI Codex via Sign in with ChatGPT, and custom OpenAI-compatible endpoints. Guarded streaming rounds automatically retry transient mid-stream network/body interruptions without duplicating output. Provider requests send `User-Agent: prx/<version>`.
 - **Autonomous Engineering Toolchain** — Structured DAG planning (`task_plan` with `depends_on`, `verify_cmd`, and per-worker plan isolation), pure-Rust `code_outline`, lock-free read-only `git_inspect`, multi-language `build_diagnostics`, atomic `file_edit` with closest-match diagnostics, and isolated OS multi-process subagents (`sessions_spawn` / `spawn_batch`).
 - **Online Self-Evolution (RSI)** — Automatic post-turn failure/lesson distillation (`auto-distill` with redaction and canonical deduplication), `evolution autopilot` periodic ticks with passing-baseline regression pinning, and full-stack synergy with `tv-train` for private local model improvement.
@@ -20,41 +20,41 @@ Self-hosted, privacy-first autonomous AI runtime built in pure Rust. Single bina
 
 ## Built for Privacy: The Sylvode Open-Source Family
 
-**OpenPRX (`prx`)** is part of the **[Sylvode](https://sylvode.org)** product family — open-source infrastructure a team runs, reads, and controls on its own machines, engineered from the ground up for **sovereignty and privacy**:
+**PRX (`prx`)** is part of the **[Sylvode](https://sylvode.org)** product family — open-source infrastructure a team runs, reads, and controls on its own machines, engineered from the ground up for **sovereignty and privacy**:
 
 ### Work: People, Agents & Local AI
 
-| Product | Role | Privacy & Integration with OpenPRX |
+| Product | Role | Privacy & Integration with PRX |
 |---|---|---|
-| **[OpenPRX](https://github.com/openprx/prx)** (`prx`) | Autonomous AI agent runtime (this repo) | Pure-Rust single binary, OS-isolated multi-process subagents, per-owner workspace isolation, built-in `auto-distill` & online self-evolution |
+| **[PRX](https://github.com/sylvode/prx)** (`prx`) | Autonomous AI agent runtime (this repo) | Pure-Rust single binary, OS-isolated multi-process subagents, per-owner workspace isolation, built-in `auto-distill` & online self-evolution |
 | **[Tensvode](https://github.com/sylvode/tensvode)** (`tv` / `tv-train`) | Local inference & private training engine | First-class `--provider tensvode` (`127.0.0.1:18080/v1`), zero `unsafe` Rust, ChaCha20-Poly1305 encrypted NVMe KV cache, `99.8%` GPU Blit prefix reuse, JSON Schema FSM tool calling, and private `tv-train` SFT/LoRA weight evolution |
-| **[Ramflux](https://github.com/ramfluxhq/ramflux)** (`rf`, [ramflux.org](https://ramflux.org)) | End-to-end encrypted messaging for people, devices & AI | Keys stay on clients; servers route opaque ciphertext. Native same-user Unix socket bridge with OpenPRX (`[channels_config.ramflux]`) for E2EE direct/group collaboration, `group.peers` rosters, `@mention` coordination, and rich A2UI surfaces |
-| **[Sylvode](https://github.com/openprx/sylvode)** (`sv`, [sylvode.org](https://sylvode.org)) | Projects, governance, universal forms & Flow | AI agents work as named members under person-granted permissions via MCP, CLI, REST API, signed webhooks, `sylvode-runner`, and OpenPRX's native `[webhook.sylvode]` SSE connector |
+| **[Ramflux](https://github.com/ramfluxhq/ramflux)** (`rf`, [ramflux.org](https://ramflux.org)) | End-to-end encrypted messaging for people, devices & AI | Keys stay on clients; servers route opaque ciphertext. Native same-user Unix socket bridge with PRX (`[channels_config.ramflux]`) for E2EE direct/group collaboration, `group.peers` rosters, `@mention` coordination, and rich A2UI surfaces |
+| **[Sylvode](https://github.com/sylvode/sylvode)** (`sv`, [sylvode.org](https://sylvode.org)) | Projects, governance, universal forms & Flow | AI agents work as named members under person-granted permissions via MCP, CLI, REST API, signed webhooks, `sylvode-runner`, and PRX's native `[webhook.sylvode]` SSE connector |
 
 ### Infrastructure: Network, Protection & Delivery
 
 | Product | Role | Privacy & Self-Hosted Capabilities |
 |---|---|---|
 | **[Fluxpeer](https://github.com/fluxpeer/fluxpeer)** (`fp`, [fluxpeer.org](https://fluxpeer.org)) | Private WireGuard-compatible mesh network | Direct P2P with ciphertext-only relay fallback and split-tunnel routing by default — privately connect your devices, `prx-node` hosts, and local `tv serve` instances without exposing public ports |
-| **[PRX-SD](https://github.com/openprx/prx-sd)** (`sd`, [openprx.dev/prx-sd](https://openprx.dev/prx-sd)) | Host antivirus & threat detection | Multi-layer detection (hash signatures, 38K+ YARA-X rules, heuristics, optional ONNX ML), real-time monitoring, ransomware defense, and AES-256-GCM encrypted quarantine on Linux, macOS, and Windows |
-| **[PRX-WAF](https://github.com/openprx/prx-waf)** ([openprx.dev/prx-waf](https://openprx.dev/prx-waf)) | Web application firewall proxy | Built on Pingora with multi-phase detection, Rhai scripting, OWASP CRS / ModSecurity rules, CrowdSec integration, WASM plugins, and admin UI in one binary |
-| **[Fenfa](https://github.com/openprx/fenfa)** ([openprx.dev/fenfa](https://openprx.dev/fenfa)) | Self-hosted app build distribution | Single-binary, SQLite-backed distribution for iOS, Android, macOS, Windows, and Linux builds with QR install pages and ad-hoc iOS device registration |
+| **[SD](https://github.com/sylvode/sd)** (`sd`, [github.com/sylvode/sd](https://github.com/sylvode/sd)) | Host antivirus & threat detection | Multi-layer detection (hash signatures, 38K+ YARA-X rules, heuristics, optional ONNX ML), real-time monitoring, ransomware defense, and AES-256-GCM encrypted quarantine on Linux, macOS, and Windows |
+| **[WAF](https://github.com/sylvode/waf)** ([github.com/sylvode/waf](https://github.com/sylvode/waf)) | Web application firewall proxy | Built on Pingora with multi-phase detection, Rhai scripting, OWASP CRS / ModSecurity rules, CrowdSec integration, WASM plugins, and admin UI in one binary |
+| **[Dist](https://github.com/sylvode/dist)** ([github.com/sylvode/dist](https://github.com/sylvode/dist)) | Self-hosted app build distribution | Single-binary, SQLite-backed distribution for iOS, Android, macOS, Windows, and Linux builds with QR install pages and ad-hoc iOS device registration |
 
-### Deep Synergy: `OpenPRX` + `Tensvode` (`tv` / `tv-train`)
+### Deep Synergy: `PRX` + `Tensvode` (`tv` / `tv-train`)
 
-- **Shared Pure-Rust Memory-Safe DNA**: Both OpenPRX and Tensvode are written in pure Rust (Edition 2024, MSRV `1.100.1`) with strict workspace-wide safety lints (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `expect_used = "deny"`), single-binary delivery, and zero vendor SDK build dependencies.
-- **100% Local & Air-Gapped Execution Across Five Accelerators**: Run `tv serve` locally on Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, or CPU, and connect OpenPRX via `--provider tensvode` (`http://127.0.0.1:18080/v1`) — or reach a dedicated lab GPU privately over **[Fluxpeer](https://github.com/fluxpeer/fluxpeer)**. Prompts, repository code, memory databases, and tool outputs never leave your network.
-- **Agent-Grade Local Performance & Isolation**: Tensvode delivers sub-millisecond GPU Blit prefix snapshots (`99.8%` KV cache reuse across multi-turn agent loops), encrypted NVMe SSD KV persistence, complete JSON Schema FSM constrained decoding for reliable native tool calls, and `IsolationDomainId` cache partitioning aligned with OpenPRX's per-owner session isolation.
-- **Hybrid & Full-Stack Self-Evolution**: Run completely air-gapped on `tv serve`, or pair a frontier cloud planner with zero-cost local `tensvode` OS subagents (`sessions_spawn` / `spawn_batch`). Verified OpenPRX trajectories and `auto-distill` recovery records can feed directly into `tv-train` for private local SFT/LoRA weight distillation, closing the loop from agent runtime to private model weights.
+- **Shared Pure-Rust Memory-Safe DNA**: Both PRX and Tensvode are written in pure Rust (Edition 2024, MSRV `1.100.1`) with strict workspace-wide safety lints (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `expect_used = "deny"`), single-binary delivery, and zero vendor SDK build dependencies.
+- **100% Local & Air-Gapped Execution Across Five Accelerators**: Run `tv serve` locally on Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, or CPU, and connect PRX via `--provider tensvode` (`http://127.0.0.1:18080/v1`) — or reach a dedicated lab GPU privately over **[Fluxpeer](https://github.com/fluxpeer/fluxpeer)**. Prompts, repository code, memory databases, and tool outputs never leave your network.
+- **Agent-Grade Local Performance & Isolation**: Tensvode delivers sub-millisecond GPU Blit prefix snapshots (`99.8%` KV cache reuse across multi-turn agent loops), encrypted NVMe SSD KV persistence, complete JSON Schema FSM constrained decoding for reliable native tool calls, and `IsolationDomainId` cache partitioning aligned with PRX's per-owner session isolation.
+- **Hybrid & Full-Stack Self-Evolution**: Run completely air-gapped on `tv serve`, or pair a frontier cloud planner with zero-cost local `tensvode` OS subagents (`sessions_spawn` / `spawn_batch`). Verified PRX trajectories and `auto-distill` recovery records can feed directly into `tv-train` for private local SFT/LoRA weight distillation, closing the loop from agent runtime to private model weights.
 
-### Local Privacy-First Quickstart (`OpenPRX` + `Tensvode`)
+### Local Privacy-First Quickstart (`PRX` + `Tensvode`)
 
 ```sh
 # 1. Start Tensvode locally (Apple Metal / CUDA / CANN / ROCm / XMX / CPU)
 tv pull inkling2-mini
 tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
 
-# 2. Point OpenPRX at your local Tensvode server (zero cloud keys required)
+# 2. Point PRX at your local Tensvode server (zero cloud keys required)
 prx init --provider tensvode --model <served-model-id> --native-tools
 prx chat
 ```
@@ -92,7 +92,7 @@ without it the built-in backend serves and nothing leaves the machine. A
 On Linux or macOS:
 
 ```sh
-curl -fsSL https://github.com/openprx/prx/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/sylvode/prx/releases/latest/download/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 prx init --interactive
 prx daemon
@@ -102,7 +102,7 @@ prx chat --message 'What is 2+2?'
 On Windows PowerShell:
 
 ```powershell
-irm https://github.com/openprx/prx/releases/latest/download/install.ps1 | iex
+irm https://github.com/sylvode/prx/releases/latest/download/install.ps1 | iex
 prx init --interactive
 prx daemon
 ```
@@ -117,7 +117,7 @@ default). `prx daemon`, `prx gateway`, and `prx channel start` keep `info`
 on their current destination.
 
 The installer downloads a platform-specific binary from
-[GitHub Releases](https://github.com/openprx/prx/releases), verifies its SHA-256
+[GitHub Releases](https://github.com/sylvode/prx/releases), verifies its SHA-256
 checksum, and installs it without requiring Rust or Git. See the
 [installation guide](docs/one-click-bootstrap.md) for exact versions, source
 builds, supported platforms, upgrades, and removal.
@@ -125,7 +125,7 @@ builds, supported platforms, upgrades, and removal.
 To build from a checkout with the pinned Rust 1.100.1 toolchain:
 
 ```sh
-git clone https://github.com/openprx/prx.git
+git clone https://github.com/sylvode/prx.git
 cd prx
 cargo build --release --locked --bin prx
 ./target/release/prx init --interactive
@@ -188,15 +188,15 @@ cargo build --release --locked --bin prx
 
 ## Links
 
-- [Sylvode Family](https://sylvode.org) — Open-source privacy-first infrastructure home ([Tensvode](https://github.com/sylvode/tensvode), [Ramflux](https://github.com/ramfluxhq/ramflux), [Sylvode](https://github.com/openprx/sylvode), [Fluxpeer](https://github.com/fluxpeer/fluxpeer), [PRX-SD](https://github.com/openprx/prx-sd), [PRX-WAF](https://github.com/openprx/prx-waf), [Fenfa](https://github.com/openprx/fenfa))
-- [Documentation](https://docs.openprx.dev/en/prx/) — Full PRX documentation
-- [Community](https://community.openprx.dev) — OpenPRX community forum
-- [OpenPRX](https://openprx.dev) — Project homepage
+- [Sylvode Family](https://sylvode.org) — Open-source privacy-first infrastructure home ([Tensvode](https://github.com/sylvode/tensvode), [Ramflux](https://github.com/ramfluxhq/ramflux), [Sylvode](https://github.com/sylvode/sylvode), [Fluxpeer](https://github.com/fluxpeer/fluxpeer), [SD](https://github.com/sylvode/sd), [WAF](https://github.com/sylvode/waf), [Dist](https://github.com/sylvode/dist))
+- [Documentation](https://docs.sylvode.org/en/prx/) — Full PRX documentation
+- [Community](https://github.com/sylvode/community) — PRX community forum
+- [PRX](https://sylvode.org) — Project homepage
 
 ## Contact
 
-info@sylvode.org — general and partnership enquiries. Report security issues privately as described in [SECURITY.md](SECURITY.md).
+<info@sylvode.org> — general and partnership enquiries. Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-OpenPRX is dual-licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [NOTICE](NOTICE) for copyright and attribution details.
+PRX is dual-licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [NOTICE](NOTICE) for copyright and attribution details.

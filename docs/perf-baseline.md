@@ -1,6 +1,6 @@
-# OpenPRX Performance Baseline
+# PRX Performance Baseline
 
-This document records OpenPRX Pure-mode 100-turn baseline performance numbers
+This document records PRX Pure-mode 100-turn baseline performance numbers
 as the first v0.4.0 reference.
 
 ## Measurement method

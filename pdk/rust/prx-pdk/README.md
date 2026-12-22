@@ -15,7 +15,7 @@ Plugin authors should depend on this crate (not reference it directly from the r
 
 ```toml
 [dependencies]
-prx-pdk = { git = "https://github.com/openprx/openprx", subdirectory = "pdk/rust/prx-pdk" }
+prx-pdk = { git = "https://github.com/sylvode/prx", subdirectory = "pdk/rust/prx-pdk" }
 wit-bindgen = { version = "0.51", default-features = false, features = ["macros"] }
 ```
 

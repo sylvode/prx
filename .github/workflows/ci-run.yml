@@ -1,4 +1,4 @@
-# OpenPRX Continuous Integration Pipeline
+# PRX Continuous Integration Pipeline
 name: CI Run # exact workflow display name required by release_gate.py
 
 on: # repository trigger events
@@ -89,7 +89,7 @@ jobs:
                       echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                       echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                   fi
-            - name: Check out OpenPRX tree with history
+            - name: Check out PRX tree with history
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
               with: { fetch-depth: 0 }
             - name: Install Rust toolchain with Clippy
@@ -186,7 +186,7 @@ jobs:
                       exit 1 # push docs gate failed
                   fi # end full-path push docs check
 
-                  printf 'All required OpenPRX CI gates passed.\n'
+                  printf 'All required PRX CI gates passed.\n'
 
     lint:
         name: "Lint Gate (Format + Clippy + Strict Delta)" # required job display name
@@ -211,7 +211,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree with history
+            - name: Check out PRX tree with history
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
               with: { fetch-depth: 0 }
             - name: Install Rust toolchain with rustfmt and Clippy
@@ -273,7 +273,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
@@ -344,7 +344,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
@@ -467,7 +467,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
@@ -574,7 +574,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree with history
+            - name: Check out PRX tree with history
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
               with: { fetch-depth: 0 }
             - name: Install pinned Rust toolchain
@@ -620,7 +620,7 @@ jobs:
                  echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
                  echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
                 fi
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
@@ -640,7 +640,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps: # fast contract and static governance gates
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Verify Rust toolchain alignment
               run: ./scripts/ci/rust_toolchain_sync_gate.sh
@@ -660,7 +660,7 @@ jobs:
         runs-on: windows-latest
         timeout-minutes: 5
         steps: # PowerShell installer syntax verification
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Parse PowerShell installer
               shell: pwsh
@@ -676,7 +676,7 @@ jobs:
         runs-on: ubuntu-latest # hosted Linux smoke compile
         timeout-minutes: 20 # bounded smoke build timeout
         steps: # debug binary compilation check
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
@@ -808,7 +808,7 @@ jobs:
         runs-on: windows-latest # hosted Windows MSVC check
         timeout-minutes: 35 # bounded Windows check timeout
         steps: # type-check Windows binaries
-            - name: Check out OpenPRX tree
+            - name: Check out PRX tree
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install Windows MSVC Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain

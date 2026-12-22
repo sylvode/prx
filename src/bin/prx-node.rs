@@ -6,7 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(name = "prx-node")]
-#[command(about = "OpenPRX remote node server")]
+#[command(about = "PRX remote node server")]
 struct Cli {
     #[arg(long)]
     config: Option<String>,

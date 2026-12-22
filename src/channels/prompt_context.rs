@@ -303,6 +303,6 @@ pub(crate) fn build_system_prompt_with_builder(
     };
     builder.build(&context).unwrap_or_else(|error| {
         tracing::error!(%error, "failed to build canonical system prompt");
-        "You are OpenPRX, a fast and efficient AI assistant built in Rust. Be helpful, concise, and direct.".to_string()
+        "You are PRX, a fast and efficient AI assistant built in Rust. Be helpful, concise, and direct.".to_string()
     })
 }

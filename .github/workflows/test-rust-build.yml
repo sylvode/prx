@@ -1,4 +1,4 @@
-# Reusable OpenPRX Rust verification workflow.
+# Reusable PRX Rust verification workflow.
 name: Test Rust Build # reusable Rust build/check caller template
 
 on: # callable workflow entrypoint
@@ -42,7 +42,7 @@ jobs: # reusable execution job
     runs-on: ubuntu-latest # GitHub-hosted Linux
     timeout-minutes: ${{ inputs.timeout_minutes }} # caller-bounded timeout
     steps: # job execution stages
-      - name: Checkout OpenPRX source
+      - name: Checkout PRX source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
 
       - name: Install requested Rust toolchain

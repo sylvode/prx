@@ -241,7 +241,7 @@ fn lark_parse_event_payload_filters_users_types_and_group_mentions() {
             "sender": { "sender_id": { "open_id": "ou_allowed_user" } },
             "message": {
                 "message_type": "text",
-                "content": "{\"text\":\"Hello OpenPRX 🌍\"}",
+                "content": "{\"text\":\"Hello PRX 🌍\"}",
                 "chat_id": "oc_room_1",
                 "create_time": "1700000005000"
             }
@@ -250,7 +250,7 @@ fn lark_parse_event_payload_filters_users_types_and_group_mentions() {
     let parsed = channel.parse_event_payload(&valid_dm);
     assert_eq!(parsed.len(), 1);
     let first_msg = parsed.first().expect("test: one parsed dm");
-    assert_eq!(first_msg.content, "Hello OpenPRX 🌍");
+    assert_eq!(first_msg.content, "Hello PRX 🌍");
     assert_eq!(first_msg.sender, "oc_room_1");
     assert_eq!(first_msg.timestamp, 1_700_000_005);
 

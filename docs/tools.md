@@ -2222,7 +2222,7 @@ Create `hooks.json` in the workspace directory:
     "error": [
       {
         "command": "notify-send",
-        "args": ["OpenPRX error"]
+        "args": ["PRX error"]
       }
     ]
   }

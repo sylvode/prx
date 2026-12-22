@@ -27,7 +27,7 @@ impl client::TelegramChannel {
 
         let cfg_dir = match crate::config::process_config_dir() {
             Some(dir) => dir,
-            None => crate::config::default_openprx_dir().context("unable to locate OpenPRX config directory")?,
+            None => crate::config::default_openprx_dir().context("unable to locate PRX config directory")?,
         };
         let toml_path = cfg_dir.join("config.toml");
         let raw_toml = tokio::fs::read_to_string(&toml_path)

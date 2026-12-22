@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenPRX Rust formatting and Clippy verification runner.
+# PRX Rust formatting and Clippy verification runner.
 set -o errexit -o nounset -o pipefail
 
 lint_level="correctness"

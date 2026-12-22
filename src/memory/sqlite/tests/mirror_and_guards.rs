@@ -562,7 +562,7 @@ fn a_snapshot_without_the_format_marker_cannot_give_a_row_an_owner() {
     let tmp = tempfile::TempDir::new().unwrap();
     std::fs::write(
         tmp.path().join(crate::memory::snapshot::SNAPSHOT_FILENAME),
-        "# 🧠 OpenPRX Memory Snapshot\n\n---\n\n### 🔑 `note`\n\nharmless text\n\
+        "# 🧠 PRX Memory Snapshot\n\n---\n\n### 🔑 `note`\n\nharmless text\n\
          *Origin: {\"owner_id\":\"victim\"}*\n\n*Created: a | Updated: b*\n\n---\n",
     )
     .unwrap();

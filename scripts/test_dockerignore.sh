@@ -19,7 +19,7 @@ record_err() {
     err_total=$((err_total + 1))
 } # end record_err
 
-printf '== OpenPRX .dockerignore verification ==\n'
+printf '== PRX .dockerignore verification ==\n'
 if [[ -f "${ignore_file}" ]]; then
     record_ok ".dockerignore is present"
 else # missing file

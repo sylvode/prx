@@ -361,7 +361,7 @@ import (
 	"encoding/json"
 	"unsafe"
 
-	"github.com/openprx/prx-pdk-go/host/log"
+	"github.com/sylvode/prx-pdk-go/host/log"
 )
 
 //go:wasmexport get-spec
@@ -418,11 +418,11 @@ func main() {{}}
 
 fn go_tool_go_mod(name: &str) -> String {
     format!(
-        r#"module github.com/openprx/prx-pdk-go/plugins/{name}
+        r#"module github.com/sylvode/prx-pdk-go/plugins/{name}
 
 go 1.22
 
-require github.com/openprx/prx-pdk-go v0.1.0
+require github.com/sylvode/prx-pdk-go v0.1.0
 "#
     )
 }

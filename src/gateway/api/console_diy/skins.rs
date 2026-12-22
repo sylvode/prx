@@ -122,7 +122,7 @@ pub(super) fn builtin_skins() -> Vec<SkinSummary> {
         SkinSummary {
             id: "jade".to_string(),
             name: "Jade".to_string(),
-            author: "OpenPRX".to_string(),
+            author: "PRX".to_string(),
             version: "1.0.0".to_string(),
             mode: "both".to_string(),
             builtin: true,
@@ -139,7 +139,7 @@ pub(super) fn builtin_skins() -> Vec<SkinSummary> {
         SkinSummary {
             id: "cyber".to_string(),
             name: "Cyber".to_string(),
-            author: "OpenPRX".to_string(),
+            author: "PRX".to_string(),
             version: "1.0.0".to_string(),
             mode: "both".to_string(),
             builtin: true,
@@ -156,7 +156,7 @@ pub(super) fn builtin_skins() -> Vec<SkinSummary> {
         SkinSummary {
             id: "amber".to_string(),
             name: "Amber".to_string(),
-            author: "OpenPRX".to_string(),
+            author: "PRX".to_string(),
             version: "1.0.0".to_string(),
             mode: "both".to_string(),
             builtin: true,
@@ -173,7 +173,7 @@ pub(super) fn builtin_skins() -> Vec<SkinSummary> {
         SkinSummary {
             id: "crimson".to_string(),
             name: "Crimson".to_string(),
-            author: "OpenPRX".to_string(),
+            author: "PRX".to_string(),
             version: "1.0.0".to_string(),
             mode: "both".to_string(),
             builtin: true,
@@ -190,7 +190,7 @@ pub(super) fn builtin_skins() -> Vec<SkinSummary> {
         SkinSummary {
             id: "mono".to_string(),
             name: "Mono".to_string(),
-            author: "OpenPRX".to_string(),
+            author: "PRX".to_string(),
             version: "1.0.0".to_string(),
             mode: "both".to_string(),
             builtin: true,

@@ -321,7 +321,7 @@ pub struct ProvidersConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ProviderModelConfig>,
     /// Send the app identification headers `HTTP-Referer:
-    /// https://github.com/openprx/prx` and `X-Title: OpenPRX` to OpenRouter and
+    /// https://github.com/sylvode/prx` and `X-Title: PRX` to OpenRouter and
     /// to `custom:` OpenAI-compatible endpoints (`[providers]
     /// app_identification`). Default `true`; `false` removes both headers
     /// everywhere. The `User-Agent: prx/<version>` header is always sent.

@@ -1,4 +1,4 @@
-# OpenPRX repository ignore rules.
+# PRX repository ignore rules.
 
 # Cargo build outputs and nested PDK example targets
 /target/

@@ -448,7 +448,7 @@ async fn ui_plugin_lifecycle_sandbox_csp_and_kv_quota() {
                     "name": "Demo Widget",
                     "description": "Test widget",
                     "version": "1.0.0",
-                    "author": "OpenPRX",
+                    "author": "PRX",
                     "tier": "sandbox",
                     "slots": ["overview.widget", "statusBar"],
                     "permissions": ["ui:theme", "storage:plugin", "proxy:wasm:formatter"],

@@ -1,4 +1,4 @@
-# OpenPRX Git line-ending normalization and binary asset rules.
+# PRX Git line-ending normalization and binary asset rules.
 * text=auto eol=lf
 
 # Enforce LF line endings on Rust, shell, container, TOML, and YAML sources

@@ -461,7 +461,7 @@ For group conversations (`chat.kind = "group"`):
     and only if **exactly one token remains** and it equals `"/new"` ASCII
     case-insensitively (`eq_ignore_ascii_case("/new")`). For example, `"/new"`
     (with `mentioned = true`) and `"@prx /new"` match, whereas
-    `"@OpenPRX Assistant /new"` has two remaining tokens (`Assistant`, `/new`)
+    `"@PRX Assistant /new"` has two remaining tokens (`Assistant`, `/new`)
     and is handled as a normal message.
   - prx performs zero role, admin, or permission checks on `/new` (prx is
     unrestricted by default; `ramflux-agent-host` enforces admin/owner policy

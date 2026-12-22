@@ -437,9 +437,9 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             let port = port.unwrap_or(config.gateway.port);
             let host = host.unwrap_or_else(|| config.gateway.host.clone());
             if port == 0 {
-                info!("🚀 Starting OpenPRX Gateway on {host} (random port)");
+                info!("🚀 Starting PRX Gateway on {host} (random port)");
             } else {
-                info!("🚀 Starting OpenPRX Gateway on {host}:{port}");
+                info!("🚀 Starting PRX Gateway on {host}:{port}");
             }
             // D5/D9 (A6): whitelisted — dispatch installs a SIGINT+SIGTERM signal
             // task that cancels the root token; run_gateway drains gracefully.
@@ -459,9 +459,9 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             let port = port.unwrap_or(config.gateway.port);
             let host = host.unwrap_or_else(|| config.gateway.host.clone());
             if port == 0 {
-                info!("🧠 Starting OpenPRX Daemon on {host} (random port)");
+                info!("🧠 Starting PRX Daemon on {host} (random port)");
             } else {
-                info!("🧠 Starting OpenPRX Daemon on {host}:{port}");
+                info!("🧠 Starting PRX Daemon on {host}:{port}");
             }
             // D5/D9 (A6): whitelisted — dispatch installs a SIGINT+SIGTERM signal
             // task that cancels the root token; daemon aborts its supervised tasks.
@@ -521,7 +521,7 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
                 );
                 return Ok(());
             }
-            println!("🦀 OpenPRX Status");
+            println!("🦀 PRX Status");
             println!();
             println!("Version:     {}", env!("CARGO_PKG_VERSION"));
             println!("Workspace:   {}", config.workspace_dir.display());

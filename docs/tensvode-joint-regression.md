@@ -1,6 +1,6 @@
 # Tensvode Joint Regression and Skydive Edge Control
 
-OpenPRX provides an end-to-end verification harness for Tensvode (`tv serve`) endpoints alongside the `prx skydive` edge control and stdio MCP interface.
+PRX provides an end-to-end verification harness for Tensvode (`tv serve`) endpoints alongside the `prx skydive` edge control and stdio MCP interface.
 
 ## 8-Domain Joint Regression (`prx research joint-regression`)
 

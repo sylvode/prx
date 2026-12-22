@@ -1161,7 +1161,7 @@ async fn generate_creates_workspace_md_files() {
 
     // Verify content includes agent name
     let soul = fs::read_to_string(ws.join("identities/main/SOUL.md")).expect("test: read SOUL.md");
-    assert!(soul.contains("OpenPRX"), "SOUL.md should contain agent name");
+    assert!(soul.contains("PRX"), "SOUL.md should contain agent name");
 
     // Verify content includes user from env (or fallback)
     let user_md = fs::read_to_string(ws.join("USER.md")).expect("test: read USER.md");

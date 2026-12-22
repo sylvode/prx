@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPOSITORY="openprx/prx"
+REPOSITORY="sylvode/prx"
 REQUIRED_RUST_VERSION="1.100.1"
 VERSION="latest"
 INSTALL_DIR="${PRX_INSTALL_DIR:-${HOME}/.local/bin}"

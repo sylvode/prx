@@ -2,7 +2,7 @@
 //! Tensvode execution dispatch, budgeted planning, independent review, reproduction,
 //! claim tracking, and revocation propagation.
 //!
-//! Ordinary OpenPRX agent paths remain unrestricted (`AutonomyLevel::Full` by default).
+//! Ordinary PRX agent paths remain unrestricted (`AutonomyLevel::Full` by default).
 //! This module provides explicit scientific-integrity contracts for `prx research` workflows.
 
 pub mod analysis;

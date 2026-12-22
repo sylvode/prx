@@ -157,7 +157,7 @@ fn make_workspace() -> TempDir {
     let tmp = TempDir::new().unwrap();
     // Create minimal workspace files
     std::fs::write(tmp.path().join("SOUL.md"), "# Soul\nBe helpful.").unwrap();
-    std::fs::write(tmp.path().join("IDENTITY.md"), "# Identity\nName: OpenPRX").unwrap();
+    std::fs::write(tmp.path().join("IDENTITY.md"), "# Identity\nName: PRX").unwrap();
     std::fs::write(tmp.path().join("USER.md"), "# User\nName: Test User").unwrap();
     std::fs::write(tmp.path().join("AGENTS.md"), "# Agents\nFollow instructions.").unwrap();
     std::fs::write(tmp.path().join("TOOLS.md"), "# Tools\nUse shell carefully.").unwrap();

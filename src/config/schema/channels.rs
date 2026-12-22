@@ -504,7 +504,7 @@ impl WhatsAppConfig {
 
 /// wacli (official) channel configuration.
 ///
-/// Connect OpenPRX to WhatsApp via the **official** `steipete/wacli` real-time
+/// Connect PRX to WhatsApp via the **official** `steipete/wacli` real-time
 /// interface: inbound via `sync --webhook` (signed HTTP POST) and outbound via
 /// the `wacli send` CLI. The legacy self-maintained JSON-RPC daemon (`host` /
 /// `port`) is no longer supported.
@@ -781,7 +781,7 @@ pub(super) const fn default_irc_port() -> u16 {
     6697
 }
 
-/// How OpenPRX receives events from Feishu / Lark.
+/// How PRX receives events from Feishu / Lark.
 ///
 /// - `websocket` (default) — persistent WSS long-connection; no public URL required.
 /// - `webhook`             — HTTP callback server; requires a public HTTPS endpoint.

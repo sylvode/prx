@@ -593,7 +593,7 @@ fn build_provider_chat_command_in(
         cmd.arg(a);
     }
     // Wipe inherited env so the test doesn't accidentally pick up real
-    // OpenPRX state from the developer's shell. Then layer the hermetic
+    // PRX state from the developer's shell. Then layer the hermetic
     // env on top.
     cmd.env_clear();
     cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());

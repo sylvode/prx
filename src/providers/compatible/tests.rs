@@ -506,7 +506,7 @@ fn request_serializes_correctly() {
         messages: vec![
             Message {
                 role: "system".to_string(),
-                content: "You are OpenPRX".to_string(),
+                content: "You are PRX".to_string(),
             },
             Message {
                 role: "user".to_string(),

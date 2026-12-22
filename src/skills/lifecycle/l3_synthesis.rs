@@ -376,7 +376,8 @@ async fn synthesize_script_body(config: &Config, tool_name: &str, pattern: &Know
         )
         .ok()
         .flatten();
-        let system = "You synthesize minimal, deterministic, safe POSIX /bin/sh scripts for OpenPRX SL11 executable skill bundles.";
+        let system =
+            "You synthesize minimal, deterministic, safe POSIX /bin/sh scripts for PRX SL11 executable skill bundles.";
         let mut prompt = format!(
             "Synthesize a minimal, safe POSIX `/bin/sh` script for tool `{tool_name}` addressing repeated uncovered task family `{}`.\n\
              Pattern statement: {}\n\

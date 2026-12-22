@@ -297,7 +297,7 @@ impl Channel for IrcChannel {
             write_irc_command(&mut write_half, &format!("PASS {pass}")).await?;
         }
         write_irc_command(&mut write_half, &format!("NICK {active_nick}")).await?;
-        write_irc_command(&mut write_half, &format!("USER {} 0 * :OpenPRX", self.ident_user)).await?;
+        write_irc_command(&mut write_half, &format!("USER {} 0 * :PRX", self.ident_user)).await?;
 
         let generation = self.generation_seq.fetch_add(1, Ordering::Relaxed);
         {

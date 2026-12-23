@@ -4,6 +4,37 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.28] - 2026-12-23
+
+### Added
+
+- **Autonomous Research Loop & Offline Lineage Dashboard (`src/research/`)**:
+  - Added the `prx research` CLI, lease ledger, evidence parity verification, offline HTML5/SVG lineage dashboard (`prx research dashboard`), and 8-domain live Tensvode joint regression with `/v1/decisions` `p50`/`p95` latency telemetry.
+  - Added the versioned `tv.tune.event.v1` Tensvode tuning adapter (`inspect`, `propose`, `submit`, `status`, `cancel`, `compare`, `export`) with strict `auto_activate = false`, manifest/candidate integrity verification, and forbidden-flag rejection.
+- **Tensvode Evolution & J1/J2 Contract Extensions (`src/self_system/evolution/`, `src/providers/tensvode.rs`)**:
+  - Added v2.1 evolution contract schemas, reward truth table, split registry, J2 exporter tool-closure enforcement, and extended J1 receipt digest verification (`compose_graph_sha256`, `jev_head_sha256`, `quant_codec`, `abliteration_patch_sha256`).
+- **Skydive Edge Control & Protocol Bridges (`src/skydive/`)**:
+  - Added the Skydive perception and safety state machine, `stdio` MCP bridge with 1M context initialization gate, `tv-tcp/v1` framed codec, and `aura-companion/v1` envelope bridge.
+
+### Changed
+
+- **Sylvode Brand & Ecosystem Migration (`sylvode/prx`)**:
+  - Migrated repository links, documentation (`docs.sylvode.org`), homepage (`sylvode.org`), installers (`install.sh` / `install.ps1`), container images (`ghcr.io/sylvode/*`), Web Console bundle, and DID/URN identifiers (`did:prx:witness#`, `urn:prx:grant:`) to `sylvode/prx`, keeping the internal `openprx` crate symbol, `~/.openprx` runtime directory, and `OPENPRX_*` environment variables intact for backward compatibility.
+- **CI & Benchmark Hygiene**:
+  - Enabled `Sec Audit` triggers on `next` branch pushes, added hosted swap sizing for scheduled security jobs, and required explicit `PRX_RESOURCE_SCRIPT` in `scripts/bench/harbor/build_musl.sh`.
+
+### Fixed
+
+- **Agent Catalog Readiness & Model Lifecycle (`src/gateway/api/capabilities.rs`, `src/providers/credential_readiness.rs`, `catalog/models.json`)**:
+  - Checked actual local AWS SigV4 credential discovery (`AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `[default]` in `~/.aws/credentials`) when reporting `credentials_ready` for `bedrock` / `aws-bedrock`.
+  - Retired `openai-codex/gpt-5.1` in `catalog/models.json` and excluded unconfigured deprecated release-catalog entries from `GET /api/agents/catalog` while preserving operator-configured routes and agents.
+- **Gateway Workspace Identity Stability (`src/gateway/api/sessions/`, `src/config/generation/`)**:
+  - Used `workspace_id()` consistently across session handlers and preserved `workspace_identity` across runtime config reloads.
+
+### Security
+
+- Upgraded `wasmtime` and `wasmtime-wasi` to `50.0.5` to address `RUSTSEC-2026-0691`, `RUSTSEC-2026-0692`, and `RUSTSEC-2026-0693`.
+
 ## [0.9.23] - 2026-12-13
 
 ### Fixed

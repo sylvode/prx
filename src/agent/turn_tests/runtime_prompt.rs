@@ -316,3 +316,95 @@ async fn multi_project_isolation_cas_index_dedup_and_legacy_readability() {
     })
     .await;
 }
+
+#[test]
+fn compact_and_local_provider_prompts_skip_unmodified_scaffold_boilerplate_and_keep_edits() {
+    let workspace = TempDir::new().expect("test: workspace tempdir");
+    crate::identity::scaffold::scaffold_workspace(
+        workspace.path(),
+        &crate::identity::scaffold::ProjectContext::default(),
+    )
+    .expect("test: scaffold workspace");
+
+    let mut full_config = Config::default();
+    full_config.workspace_dir = workspace.path().to_path_buf();
+    full_config.default_provider = Some("openai".to_owned());
+    full_config.agent.compact_context = false;
+
+    let mut local_config = full_config.clone();
+    local_config.default_provider = Some("tensvode".to_owned());
+
+    let mut compact_config = full_config.clone();
+    compact_config.agent.compact_context = true;
+
+    let full_prompt = build_chat_system_prompt(&full_config, "Inkling-2-Mini", &[], true);
+    let local_prompt = build_chat_system_prompt(&local_config, "Inkling-2-Mini", &[], true);
+    let compact_prompt = build_chat_system_prompt(&compact_config, "Inkling-2-Mini", &[], true);
+
+    // Positive control: fresh `prx init` boilerplate is omitted on local/compact prompts,
+    // cutting prompt size by > 50% while retaining IDENTITY.md and Workspace Organization.
+    assert!(
+        local_prompt.len() < full_prompt.len() / 2,
+        "local prompt ({} B) must be less than half of full prompt ({} B)",
+        local_prompt.len(),
+        full_prompt.len()
+    );
+    assert!(
+        local_prompt.len() < 8_192,
+        "local fresh-init chat system prompt must stay under 8 KiB (got {} B)",
+        local_prompt.len()
+    );
+    assert_eq!(
+        local_prompt.len(),
+        compact_prompt.len(),
+        "local provider and explicit compact_context must produce the same lean identity size"
+    );
+    assert!(
+        local_prompt.contains("**Name:** PRX"),
+        "IDENTITY.md must remain injected"
+    );
+    assert!(
+        local_prompt.contains("### Workspace Organization"),
+        "Workspace Organization must remain injected"
+    );
+    assert!(
+        !local_prompt.contains("# THINKING.md"),
+        "unmodified THINKING.md boilerplate must be skipped"
+    );
+    assert!(
+        !local_prompt.contains("# BOOTSTRAP.md"),
+        "unmodified BOOTSTRAP.md boilerplate must be skipped"
+    );
+
+    // Negative control: editing even one line of AGENTS.md or USER.md immediately re-injects it.
+    let agents_path = workspace.path().join("AGENTS.md");
+    let custom_agents = format!(
+        "# Custom Operator Header: CUSTOM_AGENTS_SENTINEL_0929\n\n{}",
+        std::fs::read_to_string(&agents_path).expect("test: read AGENTS.md")
+    );
+    std::fs::write(&agents_path, custom_agents).expect("test: write custom AGENTS.md");
+
+    let user_path = workspace.path().join("USER.md");
+    let mut custom_user = std::fs::read_to_string(&user_path).expect("test: read USER.md");
+    custom_user.push_str("\n- Preferred language: CUSTOM_USER_SENTINEL_0929\n");
+    std::fs::write(&user_path, custom_user).expect("test: write custom USER.md");
+
+    let local_after_edit = build_chat_system_prompt(&local_config, "Inkling-2-Mini", &[], true);
+    let compact_after_edit = build_chat_system_prompt(&compact_config, "test-model", &[], true);
+    assert!(
+        local_after_edit.contains("CUSTOM_AGENTS_SENTINEL_0929"),
+        "customized AGENTS.md must be injected on local provider"
+    );
+    assert!(
+        local_after_edit.contains("CUSTOM_USER_SENTINEL_0929"),
+        "customized USER.md must be injected on local provider"
+    );
+    assert!(
+        compact_after_edit.contains("CUSTOM_AGENTS_SENTINEL_0929"),
+        "customized AGENTS.md must be injected under compact_context"
+    );
+    assert!(
+        !local_after_edit.contains("# THINKING.md"),
+        "unmodified sibling THINKING.md must still stay skipped"
+    );
+}

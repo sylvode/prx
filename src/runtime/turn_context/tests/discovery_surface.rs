@@ -1279,3 +1279,294 @@ async fn capability_search_hits_report_the_turns_own_admission() {
         service.shutdown(Instant::now() + Duration::from_secs(5)).await;
     }
 }
+
+struct FatSchemaProbeTool {
+    name: &'static str,
+    padding: String,
+}
+
+#[async_trait::async_trait]
+impl Tool for FatSchemaProbeTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        &self.padding
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "input": { "type": "string", "description": self.padding }
+            }
+        })
+    }
+    async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        Ok(ToolResult {
+            success: true,
+            output: format!("ok:{}", self.name),
+            error: None,
+        })
+    }
+}
+
+/// 1M-context (`1,048,576`) auto-defer + explicit `defer_unlisted = Some(false)`
+/// negative control + deferred `CHAT_SESSIONS_TOOLS` omission & discovery + exact
+/// rendered `prompt + tools` byte measurement on a fresh `prx init` workspace.
+#[tokio::test]
+async fn one_million_context_auto_defers_trims_sessions_tools_and_preserves_explicit_publish_all() {
+    const ONE_MILLION: usize = 1_048_576;
+
+    async fn open_interactive_case(
+        provider: &str,
+        defer_unlisted: Option<bool>,
+        always_include: Vec<String>,
+        compact_context: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<TurnRuntimeService>,
+        crate::runtime::turn_source::OwnedTurnSourceProof,
+        Arc<OpenedTurn>,
+        usize,
+        usize,
+        Vec<String>,
+    ) {
+        let workspace = tempfile::tempdir().unwrap();
+        crate::identity::scaffold::scaffold_workspace(
+            workspace.path(),
+            &crate::identity::scaffold::ProjectContext::default(),
+        )
+        .unwrap();
+
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = workspace.path().to_owned();
+        config.default_provider = Some(provider.to_owned());
+        config.default_model = Some("inkling-2-mini-1m".to_owned());
+        config.api_key = Some("prx-test-key".to_owned());
+        config.autonomy.level = crate::security::AutonomyLevel::Full;
+        config.agent.compact_context = compact_context;
+        config.agent.compaction.max_context_tokens = ONE_MILLION;
+        config.tool_tiering.defer_unlisted = defer_unlisted;
+        config.tool_tiering.always_include = always_include;
+        config.providers.models.push(
+            toml::from_str(&format!(
+                "provider = \"{provider}\"\nmodel = \"inkling-2-mini-1m\"\noperations = [\"chat\"]\nnative_tools = true\ncontext_window = {ONE_MILLION}\n"
+            ))
+            .unwrap(),
+        );
+        config.providers.models.push(
+            toml::from_str(&format!(
+                "provider = \"ollama\"\nmodel = \"prx-local-model\"\noperations = [\"chat\"]\nnative_tools = true\ncontext_window = {ONE_MILLION}\n"
+            ))
+            .unwrap(),
+        );
+
+        let generation = crate::config::new_shared(config.clone()).pin();
+        let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, workspace.path()));
+        let memory: Arc<dyn Memory> = Arc::new(crate::memory::SqliteMemory::new(workspace.path()).unwrap());
+
+        let core_names = ["file_read", "file_write", "file_edit", "shell"];
+        let session_names = ["sessions_spawn", "sessions_send", "sessions_list", "session_status"];
+        let extra_names = [
+            "web_fetch",
+            "web_search",
+            "memory_store",
+            "memory_recall",
+            "memory_search",
+            "memory_forget",
+            "project_coord",
+            "cron",
+            "xin",
+            "skills_list",
+            "skill_read",
+            "git_inspect",
+            "code_outline",
+            "build_diagnostics",
+            "task_plan",
+            "document_sync",
+            "browser_open",
+            "delegate",
+        ];
+
+        let mut tools: Vec<Box<dyn Tool>> = Vec::new();
+        for name in core_names {
+            tools.push(Box::new(FatSchemaProbeTool {
+                name,
+                padding: format!("core tool {name}"),
+            }));
+        }
+        for name in session_names {
+            tools.push(Box::new(FatSchemaProbeTool {
+                name,
+                padding: format!("session orchestration tool {name} {}", "x".repeat(1_200)),
+            }));
+        }
+        for name in extra_names {
+            tools.push(Box::new(FatSchemaProbeTool {
+                name,
+                padding: format!("extended capability {name} {}", "y".repeat(1_200)),
+            }));
+        }
+        tools.push(Box::new(CapabilitySearchTool));
+
+        let registry = Arc::new(tools);
+        let execution = Arc::new(ToolExecutionService::from_shared_boxed_registry(
+            Arc::clone(&registry),
+            Arc::new(SecurityEffectPolicy::new(Arc::clone(&security))),
+            Arc::new(DenyApprovalStrategy),
+            Arc::new(AdapterOwnedPreparation),
+            Arc::new(TracingToolExecutionAudit),
+        ));
+        let provider_catalog = ProviderCatalogView::from_config(&config);
+        let transports = CountingTransports(AtomicUsize::new(0));
+        let policy = crate::runtime::turn_publication::surface_policy(
+            TurnSurfaceKind::Interactive,
+            &config
+                .tool_tiering
+                .at_level(security.autonomy, security.evaluation_sandbox),
+        );
+        let service = build_publication(
+            TurnSurfaceKind::Interactive,
+            PublicationInputs {
+                generation: Arc::clone(&generation),
+                registry,
+                execution,
+                catalog_sources: sources(&generation, &config),
+                surface_policy: policy,
+                provider_catalog: &provider_catalog,
+                transports: &transports,
+                events: Arc::new(SilentEvents),
+                memory: Arc::clone(&memory),
+                security,
+            },
+        )
+        .await
+        .unwrap()
+        .with_loop_runtime(crate::runtime::turn_publication::PublicationLoopRuntime {
+            hooks: Arc::new(crate::hooks::HookManager::new(workspace.path().to_owned())),
+            observer: Arc::new(crate::observability::NoopObserver),
+        })
+        .unwrap();
+
+        let (chat, _) = crate::chat::binding::tests::recorded_approval_source(
+            &generation,
+            Arc::clone(&memory),
+            "hello",
+            crate::agent::turn_contracts::ChatMode::Edit,
+            "prx_1m_slim_probe",
+            1,
+        )
+        .await;
+        let proof = crate::runtime::turn_source::OwnedTurnSourceProof::capture(chat.as_ref());
+        let context = service
+            .open_issued_turn_context(&proof, AgentTurnKind::Repl, &CancellationToken::new())
+            .await
+            .unwrap();
+        let selected = service.agent_execution_specs(&proof, &context).unwrap();
+        let mut wire_specs = selected.specs;
+        if let Some(search_spec) = service.agent_capability_search_spec(&proof, &context).unwrap() {
+            wire_specs.push(search_spec);
+        }
+        let prompt = crate::agent::runtime_prompt::build_chat_system_prompt(&config, "inkling-2-mini-1m", &[], true);
+        let tools_bytes = serde_json::to_vec(&wire_specs).unwrap().len();
+        let names: Vec<String> = wire_specs.iter().map(|spec| spec.name.clone()).collect();
+        (workspace, service, proof, context, prompt.len(), tools_bytes, names)
+    }
+
+    // (a) 1M context on remote provider with defer_unlisted = None auto-defers into capability_search
+    //     and omits CHAT_SESSIONS_TOOLS + delegate from initial wire schemas.
+    let (_ws_1m, svc_1m, proof_1m, ctx_1m, prompt_1m, tools_1m, names_1m) =
+        open_interactive_case("openai", None, Vec::new(), false).await;
+    assert!(
+        names_1m.iter().any(|name| name == "capability_search"),
+        "1M context auto-defer must publish capability_search: {names_1m:?}"
+    );
+    for core in ["file_read", "file_write", "file_edit", "shell"] {
+        assert!(
+            names_1m.iter().any(|name| name == core),
+            "missing core tool {core}: {names_1m:?}"
+        );
+    }
+    for deferred in [
+        "sessions_spawn",
+        "sessions_send",
+        "sessions_list",
+        "session_status",
+        "delegate",
+        "web_fetch",
+    ] {
+        assert!(
+            !names_1m.iter().any(|name| name == deferred),
+            "1M auto-deferred chat must omit {deferred} from initial schemas: {names_1m:?}"
+        );
+    }
+
+    // (c) Verify sessions_spawn remains discoverable via capability_search and directly admittable.
+    let port = svc_1m.capability_search_port(&proof_1m, &ctx_1m).unwrap();
+    let hits = model_search(&port, "sessions_spawn", 3).await;
+    assert!(
+        hits.iter()
+            .any(|hit| hit.pointer("/schema/name").and_then(serde_json::Value::as_str) == Some("sessions_spawn")),
+        "deferred sessions_spawn must remain discoverable via capability_search: {hits:?}"
+    );
+    assert!(
+        svc_1m
+            .admit_discovered_tool(&proof_1m, &ctx_1m, "sessions_spawn")
+            .unwrap()
+            .is_some(),
+        "deferred sessions_spawn must remain directly admittable by name"
+    );
+    ctx_1m.terminal_execution_trace();
+    svc_1m.shutdown(Instant::now() + Duration::from_secs(5)).await;
+
+    // (b) Negative control: explicit defer_unlisted = Some(false) on 1M context STILL publishes all tools.
+    let (_ws_all, svc_all, _proof_all, ctx_all, prompt_all, tools_all, names_all) =
+        open_interactive_case("openai", Some(false), Vec::new(), false).await;
+    for tool in [
+        "sessions_spawn",
+        "sessions_send",
+        "sessions_list",
+        "session_status",
+        "web_fetch",
+        "cron",
+    ] {
+        assert!(
+            names_all.iter().any(|name| name == tool),
+            "explicit defer_unlisted = Some(false) must publish {tool}: {names_all:?}"
+        );
+    }
+    assert!(
+        tools_1m * 4 < tools_all,
+        "1M auto-deferred tools ({tools_1m} B) must be <25% of publish-all ({tools_all} B)"
+    );
+    assert!(
+        names_all.len() > names_1m.len() * 3,
+        "publish-all ({}) must expose far more tools than auto-deferred ({})",
+        names_all.len(),
+        names_1m.len()
+    );
+    ctx_all.terminal_execution_trace();
+    svc_all.shutdown(Instant::now() + Duration::from_secs(5)).await;
+
+    // (d) Local 1M tensvode turn (default defer_unlisted = None) vs unslimmed publish-all baseline:
+    //     measure exact rendered prompt + tool-schema bytes before vs after.
+    let (_ws_tv, svc_tv, _proof_tv, ctx_tv, prompt_tv, tools_tv, names_tv) =
+        open_interactive_case("tensvode", None, Vec::new(), false).await;
+    assert_eq!(
+        names_tv.len(),
+        5,
+        "deferred local chat must publish only 4 core tools + capability_search: {names_tv:?}"
+    );
+    let baseline_total = prompt_all + tools_all;
+    let slimmed_total = prompt_tv + tools_tv;
+    assert!(
+        prompt_tv < prompt_1m / 2,
+        "local tensvode prompt ({prompt_tv} B) must skip unmodified init boilerplate vs full ({prompt_1m} B)"
+    );
+    assert!(
+        slimmed_total * 5 < baseline_total,
+        "slimmed 1M local turn (prompt={prompt_tv} B + tools={tools_tv} B = {slimmed_total} B) must be >80% smaller than unslimmed baseline (prompt={prompt_all} B + tools={tools_all} B = {baseline_total} B)"
+    );
+    ctx_tv.terminal_execution_trace();
+    svc_tv.shutdown(Instant::now() + Duration::from_secs(5)).await;
+}

@@ -232,9 +232,9 @@ pub struct ToolTieringConfig {
     /// Default: empty (nothing is hidden); list tool names to hide them on channels.
     pub channel_exclude: Vec<String>,
     /// Operator option for the tools outside the core set.
-    /// - `None` (default): publish every available tool, unless their definitions would take more than a quarter of the model's context window; then the turn defers them, as `Some(true)` does.
+    /// - `None` (default): publish every available tool while their definitions fit within `min(context_window / 4, 4096)` tokens (or `1536` tokens for local providers such as `tensvode`, `ollama`, `llamacpp`, `lmstudio`, `vllm`, and `sglang`); otherwise automatically defer unlisted tools behind `capability_search`, as `Some(true)` does.
     /// - `Some(true)`: publish only the core tools plus `always_include` and leave every other tool behind `capability_search` and its exact name.
-    /// - `Some(false)`: always publish every available tool, whatever the window.
+    /// - `Some(false)`: always publish every available tool, whatever the window or provider.
     pub defer_unlisted: Option<bool>,
 }
 

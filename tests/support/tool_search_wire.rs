@@ -209,10 +209,11 @@ async fn next_message(state: &ProbeState, request: &Value) -> Result<Value> {
                 names(request).contains(&"capability_search"),
                 "parent has no discovery control"
             );
-            // CF-R6: chat publishes sessions_spawn directly on its first request.
+            // Under deferred chat, sessions_spawn sits behind capability_search
+            // on round 0 and is admitted once searched (or called by exact name).
             ensure!(
-                names(request).contains(&"sessions_spawn"),
-                "chat spawn must be published directly"
+                !names(request).contains(&"sessions_spawn"),
+                "deferred chat must keep sessions_spawn behind capability_search on round 0"
             );
             return Ok(tool_call(
                 "capability_search",

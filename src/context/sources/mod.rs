@@ -22,7 +22,9 @@ pub use datetime::DateTimeSection;
 pub(crate) use delegated_role::DelegatedRoleSection;
 pub use host_identity::set_share_host_identity;
 pub(crate) use identity::IDENTITY_FILE_READ;
-pub use identity::{BOOTSTRAP_MAX_CHARS, IdentitySection, SharedChannelIdentitySection, build_identity_prompt};
+pub use identity::{
+    BOOTSTRAP_MAX_CHARS, CompactIdentitySection, IdentitySection, SharedChannelIdentitySection, build_identity_prompt,
+};
 pub use orchestration::OrchestrationSection;
 pub(crate) use orchestration::{
     ORCHESTRATION_CAPABILITY_SEARCH, ORCHESTRATION_COMPLEX_WORK, ORCHESTRATION_CONDITIONAL_CAPABILITIES,

@@ -25,9 +25,69 @@ pub(crate) const TOTAL_RESERVE_WINDOW_DIVISOR: usize = 2;
 /// so a surface within it never meets the total cap.
 pub(crate) const TOOL_SURFACE_WINDOW_DIVISOR: usize = 4;
 
-/// Whether `tool_tokens` of tool definitions fit their share of `window_tokens`.
+/// Absolute upper bound on automatic direct tool-definition tokens.
+///
+/// On very large context windows (for example 1M-token models), a 25% share
+/// would be 262,144 tokens, which would never trigger automatic deferral and
+/// would dump every tool schema on every turn. Capping the automatic direct
+/// budget at `min(window_tokens / 4, ABSOLUTE_TOOL_BUDGET_TOKENS)` ensures
+/// large tool surfaces automatically defer into `capability_search` unless the
+/// operator explicitly sets `defer_unlisted = false`.
+pub(crate) const ABSOLUTE_TOOL_BUDGET_TOKENS: usize = 4_096;
+
+/// Tighter automatic direct tool-definition token threshold for local
+/// inference providers where prompt prefill cost scales linearly with every
+/// schema byte.
+pub(crate) const LOCAL_PROVIDER_TOOL_BUDGET_TOKENS: usize = 1_536;
+
+/// Whether `provider` resolves to a local inference backend whose default
+/// `defer_unlisted = None` policy prefers a compact deferred tool surface.
+#[must_use]
+pub(crate) fn is_local_inference_provider(provider: &str) -> bool {
+    let lowered = provider.trim().to_ascii_lowercase();
+    let canonical = crate::providers::model_discovery::canonical_provider_name(&lowered);
+    matches!(
+        canonical,
+        "tensvode" | "ollama" | "llamacpp" | "lmstudio" | "vllm" | "sglang"
+    )
+}
+
+/// Maximum tool-definition tokens allowed before automatic window-fit defers
+/// unlisted tools: `min(window_tokens / TOOL_SURFACE_WINDOW_DIVISOR, ABSOLUTE_TOOL_BUDGET_TOKENS)`.
+#[must_use]
+pub(crate) const fn max_automatic_tool_surface_tokens(window_tokens: usize) -> usize {
+    let share = window_tokens / TOOL_SURFACE_WINDOW_DIVISOR;
+    if share < ABSOLUTE_TOOL_BUDGET_TOKENS {
+        share
+    } else {
+        ABSOLUTE_TOOL_BUDGET_TOKENS
+    }
+}
+
+/// Maximum automatic direct tool-definition tokens for `provider` and `window_tokens`.
+#[must_use]
+pub(crate) fn max_automatic_tool_surface_tokens_for_provider(window_tokens: usize, provider: &str) -> usize {
+    let cap = max_automatic_tool_surface_tokens(window_tokens);
+    if is_local_inference_provider(provider) {
+        cap.min(LOCAL_PROVIDER_TOOL_BUDGET_TOKENS)
+    } else {
+        cap
+    }
+}
+
+/// Whether `tool_tokens` of tool definitions fit their automatic direct budget
+/// for `window_tokens`.
 pub(crate) const fn tool_surface_fits_window(window_tokens: usize, tool_tokens: usize) -> bool {
-    tool_tokens.saturating_mul(TOOL_SURFACE_WINDOW_DIVISOR) <= window_tokens
+    tool_tokens <= max_automatic_tool_surface_tokens(window_tokens)
+}
+
+/// Whether `tool_tokens` fit the automatic direct budget for `provider` on `window_tokens`.
+pub(crate) fn tool_surface_fits_window_for_provider(window_tokens: usize, tool_tokens: usize, provider: &str) -> bool {
+    if is_local_inference_provider(provider) {
+        tool_tokens <= max_automatic_tool_surface_tokens_for_provider(window_tokens, provider)
+    } else {
+        tool_surface_fits_window(window_tokens, tool_tokens)
+    }
 }
 
 /// The share of the window the tool definitions may take, in percent.
@@ -107,4 +167,66 @@ pub(crate) fn effective_keep_recent_messages(non_system: &[ChatMessage], config:
         .map(|message| budgeted_tokens(estimate_history_tokens_with_source(std::slice::from_ref(message))))
         .collect();
     effective_keep_recent_weighted(&weights, cap, config)
+}
+
+#[cfg(test)]
+mod tool_budget_tests {
+    use super::*;
+
+    #[test]
+    fn one_million_context_caps_automatic_tool_budget_and_defers_large_surface() {
+        const ONE_MILLION: usize = 1_048_576;
+        assert_eq!(
+            max_automatic_tool_surface_tokens(ONE_MILLION),
+            ABSOLUTE_TOOL_BUDGET_TOKENS
+        );
+        assert!(
+            !tool_surface_fits_window(ONE_MILLION, ABSOLUTE_TOOL_BUDGET_TOKENS + 1),
+            "1M context must defer once full tool schemas exceed the absolute cap"
+        );
+        assert!(
+            !tool_surface_fits_window(ONE_MILLION, 14_000),
+            "1M context must not dump 14k tokens of tool schemas automatically"
+        );
+        assert!(tool_surface_fits_window(ONE_MILLION, ABSOLUTE_TOOL_BUDGET_TOKENS));
+        // Small context windows still honor the 1/4 window share when smaller than the absolute cap.
+        assert_eq!(max_automatic_tool_surface_tokens(8_192), 2_048);
+        assert!(!tool_surface_fits_window(8_192, 2_049));
+        assert!(tool_surface_fits_window(8_192, 2_048));
+    }
+
+    #[test]
+    fn local_providers_enforce_tighter_automatic_defer_budget() {
+        const ONE_MILLION: usize = 1_048_576;
+        for provider in [
+            "tensvode",
+            "ollama",
+            "llamacpp",
+            "llama.cpp",
+            "lmstudio",
+            "vllm",
+            "sglang",
+        ] {
+            assert!(
+                is_local_inference_provider(provider),
+                "{provider} must be recognized as local"
+            );
+            assert_eq!(
+                max_automatic_tool_surface_tokens_for_provider(ONE_MILLION, provider),
+                LOCAL_PROVIDER_TOOL_BUDGET_TOKENS
+            );
+            assert!(!tool_surface_fits_window_for_provider(
+                ONE_MILLION,
+                LOCAL_PROVIDER_TOOL_BUDGET_TOKENS + 1,
+                provider
+            ));
+        }
+        for remote in ["openai", "anthropic", "openrouter", "openai-codex"] {
+            assert!(!is_local_inference_provider(remote), "{remote} is not a local provider");
+            assert_eq!(
+                max_automatic_tool_surface_tokens_for_provider(ONE_MILLION, remote),
+                ABSOLUTE_TOOL_BUDGET_TOKENS
+            );
+        }
+    }
 }

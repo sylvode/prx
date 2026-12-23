@@ -24,13 +24,20 @@ pub struct IdentitySection;
 /// Identity prompt source for group or shared public channel contexts; never injects `MEMORY.md`.
 pub struct SharedChannelIdentitySection;
 
+/// Compact identity prompt source used when `agent.compact_context = true` or
+/// on local inference providers: skips unmodified `prx init` boilerplate
+/// templates while preserving `IDENTITY.md` and every user-customized file.
+pub struct CompactIdentitySection {
+    pub include_memory_md: bool,
+}
+
 impl Source for IdentitySection {
     fn slot(&self) -> Slot {
         Slot::Identity
     }
 
     fn render(&self, inputs: &PromptInputs<'_>) -> Result<Option<Segment>> {
-        render_identity_slot(inputs, true)
+        render_identity_slot(inputs, true, false)
     }
 }
 
@@ -40,11 +47,25 @@ impl Source for SharedChannelIdentitySection {
     }
 
     fn render(&self, inputs: &PromptInputs<'_>) -> Result<Option<Segment>> {
-        render_identity_slot(inputs, false)
+        render_identity_slot(inputs, false, false)
     }
 }
 
-fn render_identity_slot(inputs: &PromptInputs<'_>, include_memory_md: bool) -> Result<Option<Segment>> {
+impl Source for CompactIdentitySection {
+    fn slot(&self) -> Slot {
+        Slot::Identity
+    }
+
+    fn render(&self, inputs: &PromptInputs<'_>) -> Result<Option<Segment>> {
+        render_identity_slot(inputs, self.include_memory_md, true)
+    }
+}
+
+fn render_identity_slot(
+    inputs: &PromptInputs<'_>,
+    include_memory_md: bool,
+    skip_unmodified_boilerplate: bool,
+) -> Result<Option<Segment>> {
     let mut prompt = String::from("## Project Context\n\n");
     if let Some(config) = inputs.identity_config {
         if identity::is_aieos_configured(config) {
@@ -70,6 +91,7 @@ fn render_identity_slot(inputs: &PromptInputs<'_>, include_memory_md: bool) -> R
         inputs.workspace_dir,
         inputs.bootstrap_max_chars.unwrap_or(BOOTSTRAP_MAX_CHARS),
         include_memory_md,
+        skip_unmodified_boilerplate,
     );
 
     Ok(Segment::new(prompt))
@@ -87,13 +109,15 @@ fn load_openclaw_bootstrap_files(
     workspace_dir: &Path,
     max_chars_per_file: usize,
     include_memory_md: bool,
+    skip_unmodified_boilerplate: bool,
 ) {
     prompt.push_str(concat!(
         "The following workspace files define your identity, behavior, and context. They are ALREADY injected below",
         identity_file_read!(),
         ".\n\n"
     ));
-    if crate::identity::root::file_directory(workspace_dir, "SOUL.md") != workspace_dir {
+    if !skip_unmodified_boilerplate && crate::identity::root::file_directory(workspace_dir, "SOUL.md") != workspace_dir
+    {
         prompt.push_str(
             "Active role files SOUL.md, AGENTS.md, IDENTITY.md and THINKING.md live under `identities/main/` relative to the workspace. Read or update them there, including when older instructions name only the file. Any root copies are inactive migration backups. Other context files and bootstrap state remain at the workspace root.\n\n",
         );
@@ -111,13 +135,25 @@ fn load_openclaw_bootstrap_files(
             continue;
         }
         let directory = crate::identity::root::file_directory(workspace_dir, filename);
-        inject_workspace_file(prompt, &directory, filename, max_chars_per_file);
+        inject_workspace_file(
+            prompt,
+            &directory,
+            filename,
+            max_chars_per_file,
+            skip_unmodified_boilerplate,
+        );
     }
 
     let bootstrap_path = workspace_dir.join("BOOTSTRAP.md");
     let bootstrap_completed = workspace_dir.join("state/bootstrap.completed");
     if include_memory_md && bootstrap_path.exists() && !bootstrap_completed.exists() {
-        inject_workspace_file(prompt, workspace_dir, "BOOTSTRAP.md", max_chars_per_file);
+        inject_workspace_file(
+            prompt,
+            workspace_dir,
+            "BOOTSTRAP.md",
+            max_chars_per_file,
+            skip_unmodified_boilerplate,
+        );
     }
 }
 
@@ -132,12 +168,18 @@ fn build_identity_prompt_with_limit(workspace_dir: &Path, max_chars: usize) -> S
         "MEMORY.md",
         "THINKING.md",
     ] {
-        inject_workspace_file(&mut prompt, workspace_dir, filename, max_chars);
+        inject_workspace_file(&mut prompt, workspace_dir, filename, max_chars, false);
     }
     prompt
 }
 
-fn inject_workspace_file(prompt: &mut String, workspace_dir: &Path, filename: &str, max_chars: usize) {
+fn inject_workspace_file(
+    prompt: &mut String,
+    workspace_dir: &Path,
+    filename: &str,
+    max_chars: usize,
+    skip_unmodified_boilerplate: bool,
+) {
     let path = workspace_dir.join(filename);
     let Ok(content) = std::fs::read_to_string(path) else {
         return;
@@ -147,6 +189,9 @@ fn inject_workspace_file(prompt: &mut String, workspace_dir: &Path, filename: &s
         return;
     }
     if filename == "MEMORY.md" && crate::identity::scaffold::is_unmodified_memory_template(trimmed) {
+        return;
+    }
+    if skip_unmodified_boilerplate && crate::identity::scaffold::is_unmodified_scaffold_template(filename, trimmed) {
         return;
     }
     if filename == "MEMORY.md"

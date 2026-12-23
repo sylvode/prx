@@ -13,7 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::agent::budget_inputs::tool_surface_fits_window;
+use crate::agent::budget_inputs::{
+    max_automatic_tool_surface_tokens_for_provider, tool_surface_fits_window_for_provider,
+};
 use crate::agent::context_budget::budgeted_request_tool_tokens;
 use crate::agent::turn_context::measure_request_tool_surface_for;
 use crate::runtime::turn_publication::TurnRuntimeService;
@@ -72,10 +74,12 @@ impl TurnRuntimeService {
 
     /// Decide whether this turn defers the publish-all tools. Only a surface
     /// that names every tool, under a config that leaves the choice to the
-    /// fit, is ever deferred.
+    /// fit (`defer_unlisted = None`), is ever deferred. Explicit
+    /// `defer_unlisted = Some(false)` always preserves publish-all.
     pub(super) fn fit_tool_surface(
         &self,
         session_key: &str,
+        provider_label: &str,
         window_tokens: usize,
         published: &BTreeSet<CapabilityRef>,
     ) -> ToolFit {
@@ -88,15 +92,16 @@ impl TurnRuntimeService {
             };
         }
         let full_tokens = self.published_surface_tokens(published, false);
-        let defers = !tool_surface_fits_window(window_tokens, full_tokens);
-        log_decision_once(session_key, window_tokens, full_tokens, defers);
+        let budget_tokens = max_automatic_tool_surface_tokens_for_provider(window_tokens, provider_label);
+        let defers = !tool_surface_fits_window_for_provider(window_tokens, full_tokens, provider_label);
+        log_decision_once(session_key, window_tokens, budget_tokens, full_tokens, defers);
         ToolFit { defers, full_tokens }
     }
 }
 
 /// Log the decision once per session, again only if it changes (a model with
 /// another window). The line carries typed metadata only.
-fn log_decision_once(session_key: &str, window_tokens: usize, tool_tokens: usize, defers: bool) {
+fn log_decision_once(session_key: &str, window_tokens: usize, budget_tokens: usize, tool_tokens: usize, defers: bool) {
     {
         let mut logged = LOGGED.lock();
         if logged.len() >= MAX_LOGGED_SESSIONS {
@@ -111,6 +116,7 @@ fn log_decision_once(session_key: &str, window_tokens: usize, tool_tokens: usize
     let decision: &'static str = if defers { "defer_unlisted" } else { "publish_all" };
     tracing::info!(
         window_tokens,
+        budget_tokens,
         tool_tokens,
         share_percent,
         decision,

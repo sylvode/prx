@@ -283,8 +283,11 @@ impl PublicationRules<'_, '_> {
                 // A turn that fits its window keeps only the named tools direct.
                 let directly_exposed = self.catalog.directly_exposes(entry)
                     && (!self.facts.fit_defers || self.catalog.names_directly(entry));
+                let deferred_interactive = self.trusted.surface == TurnSurfaceKind::Interactive
+                    && (self.facts.fit_defers || !self.catalog.directly_exposes(entry));
                 let minted_delegator = delegate
                     && outgoing_child
+                    && !deferred_interactive
                     && (self.trusted.surface != TurnSurfaceKind::Interactive || self.full_autonomy());
                 // A child's sealed manifest is the tool set its parent chose
                 // for it (the retired child hop's selection, R9). A child with

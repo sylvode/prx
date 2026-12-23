@@ -33,16 +33,43 @@ pub(crate) fn select_lesson_query_domains(working_dir: &Path, native_tools: bool
     domains
 }
 
+/// Whether the current configuration runs in compact identity mode, skipping
+/// unmodified `prx init` boilerplate templates while keeping `IDENTITY.md` and
+/// every user-customized file. Enabled when `agent.compact_context = true` or
+/// when `default_provider` resolves to a local inference provider.
+#[must_use]
+pub(crate) fn uses_compact_identity(config: &Config) -> bool {
+    config.agent.compact_context
+        || config
+            .default_provider
+            .as_deref()
+            .is_some_and(crate::agent::budget_inputs::is_local_inference_provider)
+}
+
+fn apply_identity_mode(
+    builder: crate::agent::prompt::SystemPromptBuilder,
+    config: &Config,
+) -> crate::agent::prompt::SystemPromptBuilder {
+    let include_memory = !config.is_external_project_session();
+    if uses_compact_identity(config) {
+        builder.with_compact_identity(include_memory)
+    } else if !include_memory {
+        builder.without_memory_md()
+    } else {
+        builder
+    }
+}
+
 pub(crate) fn build_runtime_system_prompt(
     config: &Config,
     model_name: &str,
     skills: &[crate::skills::Skill],
     native_tools: bool,
 ) -> String {
-    let mut builder = main_builder(crate::agent::prompt::SystemPromptBuilder::with_defaults(), config);
-    if config.is_external_project_session() {
-        builder = builder.without_memory_md();
-    }
+    let builder = apply_identity_mode(
+        main_builder(crate::agent::prompt::SystemPromptBuilder::with_defaults(), config),
+        config,
+    );
     build_runtime_system_prompt_with(builder, config, model_name, skills, native_tools)
 }
 
@@ -61,10 +88,10 @@ pub(crate) fn build_delegated_system_prompt(
     delegated_prompt: &str,
     skills_selection: Option<&[String]>,
 ) -> String {
-    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_delegated_role(delegated_prompt);
-    if config.is_external_project_session() {
-        builder = builder.without_memory_md();
-    }
+    let builder = apply_identity_mode(
+        crate::agent::prompt::SystemPromptBuilder::with_defaults().with_delegated_role(delegated_prompt),
+        config,
+    );
     let skills = crate::skills::agent_selection::advertised(skills, skills_selection);
     build_runtime_system_prompt_with(builder, config, model_name, &skills, native_tools)
 }
@@ -116,12 +143,10 @@ pub(crate) fn build_chat_system_prompt(
     // The handoff rule is part of the shared defaults; only the tool-evidence
     // rule is specific to the reducer-driven terminal chat.
     #[cfg(feature = "terminal-tui")]
-    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_tool_evidence_rule();
+    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_tool_evidence_rule();
     #[cfg(not(feature = "terminal-tui"))]
-    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
-    if config.is_external_project_session() {
-        builder = builder.without_memory_md();
-    }
+    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
+    let builder = apply_identity_mode(builder, config);
     build_runtime_system_prompt_with(main_builder(builder, config), config, model_name, skills, native_tools)
 }
 
@@ -153,7 +178,11 @@ fn build_prompt_at_level(
     skills: &[crate::skills::Skill],
     native_tools: bool,
 ) -> String {
-    let bootstrap_max_chars = if config.agent.compact_context { Some(6000) } else { None };
+    let bootstrap_max_chars = if uses_compact_identity(config) {
+        Some(6000)
+    } else {
+        None
+    };
     let tiering = config
         .tool_tiering
         .at_level(autonomy, config.autonomy.evaluation_sandbox);

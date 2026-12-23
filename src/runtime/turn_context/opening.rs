@@ -259,6 +259,7 @@ impl TurnRuntimeService {
         // only the tools the surface policy names.
         let fit = self.fit_tool_surface(
             proof.session_key(),
+            model.provider_label(),
             budget.main_compaction.max_context_tokens,
             &published,
         );

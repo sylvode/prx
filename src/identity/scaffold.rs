@@ -207,6 +207,10 @@ fn ws_user_template(agent: &str, user: &str, tz: &str, comm_style: &str) -> Stri
         crate::i18n::locale_endonym(active_locale),
         active_locale.tag()
     );
+    ws_user_template_with_language(agent, user, tz, comm_style, &language_line)
+}
+
+fn ws_user_template_with_language(agent: &str, user: &str, tz: &str, comm_style: &str, language_line: &str) -> String {
     format!(
         "# USER.md \u{2014} Your Guardian\n\n\
          *This file stays in {agent}'s context every session so you understand your guardian and collaborate seamlessly.*\n\n\
@@ -324,6 +328,84 @@ pub(crate) fn is_unmodified_memory_template(content: &str) -> bool {
     let normalized = content.replace("\r\n", "\n");
     let trimmed = normalized.trim();
     trimmed == ws_memory_template().trim() || trimmed == legacy_ws_memory_template().trim()
+}
+
+/// Extract text strictly between `prefix` and `suffix` on the first matching line.
+fn extract_between<'a>(text: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let start = text.find(prefix)? + prefix.len();
+    let rest = text.get(start..)?;
+    let end = rest.find(suffix)?;
+    rest.get(..end)
+}
+
+/// Return `true` when `content` is byte-identical (modulo `\r\n` normalization
+/// and outer whitespace) to the stock `prx init` scaffold template for `filename`.
+///
+/// `IDENTITY.md` always returns `false` so compact prompt modes retain the
+/// lightweight agent name/role summary (~400 B) while skipping large untouched
+/// boilerplate files (`AGENTS.md`, `THINKING.md`, `SOUL.md`, `USER.md`,
+/// `TOOLS.md`, `BOOTSTRAP.md`, `MEMORY.md`). Any user customization immediately
+/// causes this function to return `false` so customized files are injected.
+#[must_use]
+pub(crate) fn is_unmodified_scaffold_template(filename: &str, content: &str) -> bool {
+    let normalized = content.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    match filename {
+        "MEMORY.md" => is_unmodified_memory_template(trimmed),
+        "TOOLS.md" => trimmed == ws_tools_template().trim(),
+        "AGENTS.md" => extract_between(trimmed, "# AGENTS.md \u{2014} ", " Operating Protocol")
+            .is_some_and(|agent| trimmed == ws_agents_template(agent).trim()),
+        "THINKING.md" => extract_between(
+            trimmed,
+            "*How ",
+            " audits evidence, verifies acceptance, and distills concise results across main and worker roles.*",
+        )
+        .is_some_and(|agent| trimmed == ws_thinking_template(agent).trim()),
+        "SOUL.md" => {
+            let Some(agent) = extract_between(trimmed, "Your name is **", "**.") else {
+                return false;
+            };
+            let Some(comm_style) = extract_between(trimmed, "## Communication\n\n", "\n\n- Be humorous") else {
+                return false;
+            };
+            trimmed == ws_soul_template(agent, comm_style).trim()
+        }
+        "USER.md" => {
+            let Some(agent) = extract_between(trimmed, "*This file stays in ", "'s context every session") else {
+                return false;
+            };
+            let Some(user) = extract_between(trimmed, "- **Name:** ", "\n") else {
+                return false;
+            };
+            let Some(tz) = extract_between(trimmed, "- **Timezone:** ", "\n") else {
+                return false;
+            };
+            let Some(language_line) = extract_between(trimmed, "- **Languages:** ", "\n") else {
+                return false;
+            };
+            let Some(comm_style) = extract_between(trimmed, "## Communication Style\n- ", "\n- Keep replies concise")
+            else {
+                return false;
+            };
+            trimmed == ws_user_template_with_language(agent, user, tz, comm_style, language_line).trim()
+        }
+        "BOOTSTRAP.md" => {
+            let Some(user) = extract_between(trimmed, "Your guardian's name is **", "** (timezone: ") else {
+                return false;
+            };
+            let Some(tz) = extract_between(trimmed, "** (timezone: ", ").\n") else {
+                return false;
+            };
+            let Some(comm_style) = extract_between(trimmed, "Preferred communication style: ", "\n\n## First") else {
+                return false;
+            };
+            let Some(agent) = extract_between(trimmed, "Introduce yourself as ", " (never as an AI)") else {
+                return false;
+            };
+            trimmed == ws_bootstrap_template(agent, user, tz, comm_style).trim()
+        }
+        _ => false,
+    }
 }
 
 fn ws_thinking_template(agent: &str) -> String {

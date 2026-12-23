@@ -1,7 +1,9 @@
 //! Shared system-prompt builder facade over `crate::context::layout` and `crate::context::sources`.
 
 use crate::context::layout::{Layout, Slot};
-use crate::context::sources::{ConfiguredWorkspaceSection, CustomSection, DelegatedRoleSection, RoleIdentitySection};
+use crate::context::sources::{
+    CompactIdentitySection, ConfiguredWorkspaceSection, CustomSection, DelegatedRoleSection, RoleIdentitySection,
+};
 use anyhow::Result;
 
 pub use crate::context::layout::{
@@ -127,6 +129,16 @@ impl builder::CanonicalPromptBuilder {
     #[must_use]
     pub fn without_memory_md(mut self) -> Self {
         self.layout = self.layout.place(Box::new(SharedChannelIdentitySection));
+        self
+    }
+
+    /// Omit unmodified `prx init` scaffold boilerplate templates while keeping
+    /// `IDENTITY.md` and every user-customized workspace file.
+    #[must_use]
+    pub fn with_compact_identity(mut self, include_memory_md: bool) -> Self {
+        self.layout = self
+            .layout
+            .place(Box::new(CompactIdentitySection { include_memory_md }));
         self
     }
 

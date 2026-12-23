@@ -117,6 +117,7 @@ fn resumed_plain_turn_publishes_sessions_spawn() {
     let server = LoopbackOpenAi::start(MODEL, Some((5, 3)), Box::new(|_, _| Scripted::text("PRX-RESUME-OK")));
     write_config(&sandbox.config_dir, &server.provider(), MODEL, |config| {
         config.autonomy.level = openprx::security::AutonomyLevel::Full;
+        config.tool_tiering.defer_unlisted = Some(false);
     });
 
     let first = run_plain(&sandbox, &["Say hello."]);

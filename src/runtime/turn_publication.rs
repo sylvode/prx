@@ -23,14 +23,20 @@ use std::sync::Arc;
 /// gates before any one of them can execute.
 const DEFAULT_DIRECT_TOOLS: [&str; 4] = ["file_edit", "file_read", "file_write", "shell"];
 
-/// The sessions tools a chat turn and its whole lineage publish directly
-/// (CF-R6). They are still published only where the registry serves them and
-/// no exclusion hides them.
+/// The sessions tools published directly on interactive chat when publish-all
+/// is explicitly requested (`defer_unlisted = false`). Under deferred or
+/// auto-deferred surfaces (`defer_unlisted = true` or window-fit deferral),
+/// these heavy schemas stay behind `capability_search` unless explicitly pinned
+/// in `[tool_tiering] always_include`.
 const CHAT_SESSIONS_TOOLS: [&str; 4] = ["sessions_spawn", "sessions_send", "sessions_list", "session_status"];
 
 fn direct_tool_names(configured: &crate::config::ToolTieringConfig, chat: bool) -> std::collections::BTreeSet<String> {
-    let chat_tools: &[&str] = if chat { &CHAT_SESSIONS_TOOLS } else { &[] };
-    // Every tool is published unless the operator asks to defer the rest.
+    let chat_tools: &[&str] = if chat && matches!(configured.defer_unlisted, Some(false)) {
+        &CHAT_SESSIONS_TOOLS
+    } else {
+        &[]
+    };
+    // Every tool is published unless deferred explicitly or by automatic fit.
     let publish_all = configured
         .publishes_all_tools()
         .then_some(tools::capability::catalog::ALL_TOOLS_DIRECT);
@@ -467,17 +473,68 @@ mod static_publication_tests {
 
 #[cfg(test)]
 mod chat_sessions_surface_tests {
-    use super::{CHAT_SESSIONS_TOOLS, surface_policy};
+    use super::{CHAT_SESSIONS_TOOLS, DEFAULT_DIRECT_TOOLS, surface_policy};
+    use crate::tools::capability::catalog::ALL_TOOLS_DIRECT;
     use crate::tools::capability::turn_state::TurnSurfaceKind;
 
     #[test]
-    fn interactive_surface_publishes_sessions_tools_directly() {
+    fn interactive_deferred_surface_keeps_sessions_tools_behind_capability_search() {
+        let mut tiering = crate::config::ToolTieringConfig::default();
+        tiering.defer_unlisted = Some(true);
+        let policy = surface_policy(TurnSurfaceKind::Interactive, &tiering);
+        for name in DEFAULT_DIRECT_TOOLS {
+            assert!(
+                policy.direct_names.contains(name),
+                "{name} stays direct on deferred chat"
+            );
+        }
+        assert!(
+            !policy.direct_names.contains(ALL_TOOLS_DIRECT),
+            "deferred chat must not carry wildcard publish-all"
+        );
+        for name in CHAT_SESSIONS_TOOLS {
+            assert!(
+                !policy.direct_names.contains(name),
+                "{name} must sit behind capability_search on deferred chat unless pinned in always_include"
+            );
+        }
+
+        // Negative control: explicitly pinning a sessions tool in always_include restores direct publication.
+        tiering.always_include.push("sessions_spawn".to_owned());
+        let pinned = surface_policy(TurnSurfaceKind::Interactive, &tiering);
+        assert!(pinned.direct_names.contains("sessions_spawn"));
+        assert!(!pinned.direct_names.contains("sessions_list"));
+    }
+
+    #[test]
+    fn interactive_publish_all_override_publishes_sessions_tools_directly() {
+        let mut tiering = crate::config::ToolTieringConfig::default();
+        tiering.defer_unlisted = Some(false);
+        let policy = surface_policy(TurnSurfaceKind::Interactive, &tiering);
+        assert!(policy.direct_names.contains(ALL_TOOLS_DIRECT));
+        for name in CHAT_SESSIONS_TOOLS {
+            assert!(
+                policy.direct_names.contains(name),
+                "{name} is direct on explicit publish-all chat"
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_automatic_default_keeps_sessions_tools_deferrable() {
         let policy = surface_policy(
             TurnSurfaceKind::Interactive,
             &crate::config::ToolTieringConfig::default(),
         );
+        assert!(
+            policy.direct_names.contains(ALL_TOOLS_DIRECT),
+            "default automatic mode still starts with wildcard publish-all before window fit"
+        );
         for name in CHAT_SESSIONS_TOOLS {
-            assert!(policy.direct_names.contains(name), "{name} is direct on chat");
+            assert!(
+                !policy.direct_names.contains(name),
+                "{name} must not bypass automatic window-fit deferral on chat"
+            );
         }
     }
 
@@ -498,6 +555,7 @@ mod chat_sessions_surface_tests {
     #[test]
     fn excluded_sessions_tool_is_not_direct_on_chat() {
         let mut tiering = crate::config::ToolTieringConfig::default();
+        tiering.defer_unlisted = Some(false);
         tiering.always_exclude.push("sessions_spawn".to_owned());
         let policy = surface_policy(TurnSurfaceKind::Interactive, &tiering);
         assert!(!policy.direct_names.contains("sessions_spawn"));

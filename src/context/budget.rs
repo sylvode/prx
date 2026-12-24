@@ -371,43 +371,138 @@ impl ContextBudgetSnapshot {
     }
 }
 
-pub(crate) fn estimate_history_tokens_with_source(history: &[ChatMessage]) -> TokenMeasurement {
+const MESSAGE_TOKEN_CACHE_CAPACITY: usize = 8_192;
+
+#[derive(Default)]
+struct MessageTokenCache {
+    entries: std::collections::HashMap<[u8; 32], TokenMeasurement>,
+    order: std::collections::VecDeque<[u8; 32]>,
+}
+
+impl MessageTokenCache {
+    fn get(&self, key: &[u8; 32]) -> Option<TokenMeasurement> {
+        self.entries.get(key).copied()
+    }
+
+    fn insert(&mut self, key: [u8; 32], measurement: TokenMeasurement) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        while self.entries.len() >= MESSAGE_TOKEN_CACHE_CAPACITY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.entries.insert(key, measurement);
+        self.order.push_back(key);
+    }
+}
+
+static MESSAGE_TOKEN_CACHE: std::sync::LazyLock<parking_lot::Mutex<MessageTokenCache>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(MessageTokenCache::default()));
+
+fn message_token_cache_key(role: &str, content: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update((role.len() as u64).to_le_bytes());
+    hasher.update(role.as_bytes());
+    hasher.update((content.len() as u64).to_le_bytes());
+    hasher.update(content.as_bytes());
+    hasher.finalize().into()
+}
+
+fn measure_single_history_message(msg: &ChatMessage) -> TokenMeasurement {
     // Per-message framing overhead (role marker, separators) approximated as a
     // small constant added on top of the tokenized role and content.
     const PER_MESSAGE_FRAMING_TOKENS: usize = 3;
-    let mut source = TokenMeasurementSource::Cl100kProxy;
-    let tokens = history.iter().fold(0usize, |total, msg| {
-        let role = count_tokens_with_source(&msg.role);
-        let (content, image_tokens) = if msg.role == "user" && msg.content.contains("[IMAGE:") {
-            let (cleaned, refs) = crate::multimodal::parse_image_markers(&msg.content);
-            if refs.is_empty() {
-                (count_tokens_with_source(&msg.content), 0usize)
-            } else {
-                let text_measurement = if cleaned.is_empty() {
-                    TokenMeasurement::NONE
-                } else {
-                    count_tokens_with_source(&cleaned)
-                };
-                (
-                    text_measurement,
-                    refs.len().saturating_mul(crate::multimodal::ESTIMATED_TOKENS_PER_IMAGE),
-                )
-            }
-        } else {
+    let role = count_tokens_with_source(&msg.role);
+    let (content, image_tokens) = if msg.role == "user" && msg.content.contains("[IMAGE:") {
+        let (cleaned, refs) = crate::multimodal::parse_image_markers(&msg.content);
+        if refs.is_empty() {
             (count_tokens_with_source(&msg.content), 0usize)
-        };
-        if matches!(role.source, TokenMeasurementSource::Heuristic)
-            || matches!(content.source, TokenMeasurementSource::Heuristic)
-        {
-            source = TokenMeasurementSource::Heuristic;
+        } else {
+            let text_measurement = if cleaned.is_empty() {
+                TokenMeasurement::NONE
+            } else {
+                count_tokens_with_source(&cleaned)
+            };
+            (
+                text_measurement,
+                refs.len().saturating_mul(crate::multimodal::ESTIMATED_TOKENS_PER_IMAGE),
+            )
         }
-        total
-            .saturating_add(role.tokens)
-            .saturating_add(content.tokens)
-            .saturating_add(image_tokens)
-            .saturating_add(PER_MESSAGE_FRAMING_TOKENS)
-    });
+    } else {
+        (count_tokens_with_source(&msg.content), 0usize)
+    };
+    let source = if matches!(role.source, TokenMeasurementSource::Heuristic)
+        || matches!(content.source, TokenMeasurementSource::Heuristic)
+    {
+        TokenMeasurementSource::Heuristic
+    } else {
+        TokenMeasurementSource::Cl100kProxy
+    };
+    let tokens = role
+        .tokens
+        .saturating_add(content.tokens)
+        .saturating_add(image_tokens)
+        .saturating_add(PER_MESSAGE_FRAMING_TOKENS);
     TokenMeasurement { tokens, source }
+}
+
+pub(crate) fn estimate_history_tokens_with_source(history: &[ChatMessage]) -> TokenMeasurement {
+    if history.is_empty() {
+        return TokenMeasurement::NONE;
+    }
+
+    let keys: Vec<[u8; 32]> = history
+        .iter()
+        .map(|msg| message_token_cache_key(&msg.role, &msg.content))
+        .collect();
+
+    let mut total_tokens = 0usize;
+    let mut source = TokenMeasurementSource::Cl100kProxy;
+    let mut misses: Vec<(usize, [u8; 32])> = Vec::new();
+
+    {
+        let cache = MESSAGE_TOKEN_CACHE.lock();
+        for (idx, key) in keys.iter().enumerate() {
+            if let Some(measured) = cache.get(key) {
+                if matches!(measured.source, TokenMeasurementSource::Heuristic) {
+                    source = TokenMeasurementSource::Heuristic;
+                }
+                total_tokens = total_tokens.saturating_add(measured.tokens);
+            } else {
+                misses.push((idx, *key));
+            }
+        }
+    }
+
+    if !misses.is_empty() {
+        let mut computed: Vec<([u8; 32], TokenMeasurement)> = Vec::with_capacity(misses.len());
+        for (idx, key) in misses {
+            let Some(msg) = history.get(idx) else {
+                continue;
+            };
+            let measured = measure_single_history_message(msg);
+            if matches!(measured.source, TokenMeasurementSource::Heuristic) {
+                source = TokenMeasurementSource::Heuristic;
+            }
+            total_tokens = total_tokens.saturating_add(measured.tokens);
+            computed.push((key, measured));
+        }
+        let mut cache = MESSAGE_TOKEN_CACHE.lock();
+        for (key, measured) in computed {
+            cache.insert(key, measured);
+        }
+    }
+
+    TokenMeasurement {
+        tokens: total_tokens,
+        source,
+    }
 }
 
 pub(crate) fn measure_history_tokens(history: &[ChatMessage]) -> usize {
@@ -535,4 +630,41 @@ pub fn trim_history_to_context_budget_preserving_compaction_replacement_with_flo
         }
     }
     history.len() != before_len || measure_history_tokens(history) != before_tokens
+}
+
+#[cfg(test)]
+mod message_token_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_history_measurement_matches_uncached_and_detects_mutations() {
+        let mut history = vec![
+            ChatMessage::system("System framing for cache parity check."),
+            ChatMessage::user("Inspect [IMAGE:file:///tmp/frame.png] with exact budget counting."),
+            ChatMessage::assistant("Verified initial payload."),
+        ];
+        let direct_sum: usize = history
+            .iter()
+            .map(|msg| measure_single_history_message(msg).tokens)
+            .sum();
+
+        let first = estimate_history_tokens_with_source(&history);
+        let second = estimate_history_tokens_with_source(&history);
+        assert_eq!(first, second, "cached repeat call must be bit-identical");
+        assert_eq!(first.tokens, direct_sum, "cached sum must match uncached measurement");
+
+        // Negative control: mutating content or role must invalidate cache lookup and change count.
+        history.push(ChatMessage::user(
+            "Additional user turn with extra tokens to force a distinct count.",
+        ));
+        let grown = estimate_history_tokens_with_source(&history);
+        assert!(grown.tokens > first.tokens);
+        assert_eq!(
+            grown.tokens,
+            history
+                .iter()
+                .map(|msg| measure_single_history_message(msg).tokens)
+                .sum::<usize>()
+        );
+    }
 }

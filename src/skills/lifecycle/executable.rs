@@ -463,6 +463,10 @@ pub struct PreparedExecution {
     pub arguments: BTreeMap<String, String>,
     /// Digests of the files the tool runs, taken from the verified bundle.
     pub files: Vec<FileDigest>,
+    /// Composite SHA-256 of the verified bundle matching SD `skill_audit`.
+    pub sd_bundle_sha256: String,
+    /// Declared version from `SKILL.toml` or `SKILL.md` frontmatter, if any.
+    pub declared_version: Option<String>,
     run: Option<RunDir>,
 }
 
@@ -650,12 +654,22 @@ pub fn prepare_execution(request: &PrepareRequest<'_>) -> Result<Option<Prepared
             .join(RUN_ROOT_DIR);
         Some(stage_bundle(&run_root, &verified.bundle)?)
     };
+    let sd_bundle_sha256 = crate::skills::sd_check::compute_skill_bundle_digest_from_files(
+        verified.bundle.files().iter().map(|file| (file.path(), file.bytes())),
+    )
+    .map_err(|error| ExecutableError::Stage(format!("failed to compute SD bundle digest: {error}")))?;
+    let declared_version = crate::skills::sd_check::extract_declared_version_from_bytes(
+        verified.bundle.file("SKILL.toml").map(super::bundle::BundleFile::bytes),
+        verified.bundle.file("SKILL.md").map(super::bundle::BundleFile::bytes),
+    );
     Ok(Some(PreparedExecution {
         pin,
         pinned,
         tool,
         arguments,
         files,
+        sd_bundle_sha256,
+        declared_version,
         run,
     }))
 }

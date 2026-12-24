@@ -361,6 +361,7 @@ impl SkillPinGuard {
 impl Drop for SkillPinGuard {
     fn drop(&mut self) {
         crate::skills::lifecycle::release_task_pins(&self.owner, &self.task);
+        crate::skills::sd_check::release_task_approval_pins(&self.task);
     }
 }
 

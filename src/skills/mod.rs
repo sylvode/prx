@@ -25,6 +25,7 @@ pub(crate) use publication::publish_staged_skill_inactive;
 pub mod lifecycle;
 mod lifecycle_cli;
 pub mod lifecycle_runtime;
+pub mod sd_check;
 
 const OPEN_SKILLS_SYNC_MARKER: &str = ".openprx-open-skills-sync";
 const OPENCLAW_SKILLS_SYNC_MARKER: &str = ".openprx-openclaw-skills-sync";
@@ -286,10 +287,19 @@ pub fn r#load_skills(workspace_root: &Path) -> SkillList {
     load_skills_with_open_skills_config(workspace_root, None, None)
 }
 
-/// Loads and caches the skill catalog snapshot for `workspace_root` and `runtime_cfg`.
-pub fn r#load_skills_with_config(workspace_root: &Path, runtime_cfg: &crate::config::Config) -> SkillList {
+/// Loads the skill catalog snapshot without SD Change Center filtering.
+/// Used internally by `skills_list` and `skill_execute` so blocked/paused
+/// skills still receive explicit `sd.prx-skill-check/1` verification and
+/// audit recording instead of silently disappearing.
+pub(crate) fn load_skills_unfiltered_with_config(
+    workspace_root: &Path,
+    runtime_cfg: &crate::config::Config,
+) -> SkillList {
     let open_override = runtime_cfg.skills.open_skills_dir.as_deref();
     let claw_override = runtime_cfg.skills.openclaw_skills_dir.as_deref();
+    if runtime_cfg.skills.sd_check.enabled {
+        return load_skills_with_open_skills_config(workspace_root, open_override, claw_override);
+    }
     let key = CatalogKey {
         workspace_dir: normalized_path(workspace_root),
         open_skills_dir: open_override.map(PathBuf::from),
@@ -327,6 +337,77 @@ pub fn r#load_skills_with_config(workspace_root: &Path, runtime_cfg: &crate::con
     }
     catalogs.insert(key, (stamp, Arc::clone(&snapshot)));
     snapshot.as_ref().clone()
+}
+
+pub(crate) fn resolve_skill_bundle_root(skill: &Skill, workspace_root: &Path) -> PathBuf {
+    let loc = skill
+        .location
+        .clone()
+        .unwrap_or_else(|| skills_dir(workspace_root).join(&skill.name));
+    if loc.is_dir() {
+        loc
+    } else {
+        loc.parent().map_or_else(|| loc.clone(), Path::to_path_buf)
+    }
+}
+
+/// Filter a skill catalog through SD Change Center (`sd.prx-skill-check/1`,
+/// `phase = catalog`, `execution_kind = catalog_list`) when `skills.sd_check`
+/// is enabled. Records an envelope for every evaluated skill and fails closed
+/// on any verification error or `allow_delivery = false` verdict.
+pub fn filter_catalog_with_sd_check(
+    skills: SkillList,
+    workspace_root: &Path,
+    runtime_cfg: &crate::config::Config,
+) -> SkillList {
+    if !runtime_cfg.skills.sd_check.enabled {
+        return skills;
+    }
+    let mut allowed = Vec::with_capacity(skills.len());
+    for skill in skills {
+        let bundle_root = resolve_skill_bundle_root(&skill, workspace_root);
+        let declared_version = sd_check::extract_declared_version_from_dir(&bundle_root)
+            .or_else(|| (!skill.version.trim().is_empty()).then(|| skill.version.clone()));
+        let verify_input = sd_check::SdVerifyInput {
+            workspace_dir: workspace_root,
+            config: &runtime_cfg.skills.sd_check,
+            phase: sd_check::PrxConsumePhase::Catalog,
+            execution_kind: sd_check::PrxExecutionKind::CatalogList,
+            object_id: &skill.name,
+            bundle_root: Some(&bundle_root),
+            precomputed_bundle_sha256: None,
+            declared_version: declared_version.as_deref(),
+            task_id: None,
+            request_id: None,
+            pinned_approval_id: None,
+            now_unix_override: None,
+        };
+        match sd_check::verify_and_record(&verify_input) {
+            Ok(outcome) if outcome.envelope.allow_delivery => allowed.push(skill),
+            Ok(outcome) => {
+                tracing::info!(
+                    skill = %skill.name,
+                    verdict = ?outcome.envelope.verdict,
+                    reason = %outcome.envelope.reason,
+                    "sd.prx-skill-check/1 omitted skill from active catalog"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    skill = %skill.name,
+                    %error,
+                    "sd.prx-skill-check/1 catalog verification failed closed; omitting skill"
+                );
+            }
+        }
+    }
+    allowed
+}
+
+/// Loads and caches the skill catalog snapshot for `workspace_root` and `runtime_cfg`.
+pub fn r#load_skills_with_config(workspace_root: &Path, runtime_cfg: &crate::config::Config) -> SkillList {
+    let skills = load_skills_unfiltered_with_config(workspace_root, runtime_cfg);
+    filter_catalog_with_sd_check(skills, workspace_root, runtime_cfg)
 }
 
 fn normalized_path(path: &Path) -> PathBuf {
@@ -937,6 +1018,20 @@ When a skill is needed, call `skill_read` with its <name> before following its i
 <available_skills>\n";
 
 const PROMPT_SECTION_FOOTER: &str = "</available_skills>";
+
+/// Renders the bounded `<available_skills>` XML catalog block after applying
+/// SD Change Center preflight checks (`sd.prx-skill-check/1`) when enabled.
+pub fn r#skills_to_prompt_with_config(
+    catalog: &[Skill],
+    workspace_root: &Path,
+    runtime_cfg: &crate::config::Config,
+) -> String {
+    if !runtime_cfg.skills.sd_check.enabled {
+        return skills_to_prompt(catalog, workspace_root);
+    }
+    let checked = filter_catalog_with_sd_check(catalog.to_vec(), workspace_root, runtime_cfg);
+    skills_to_prompt(&checked, workspace_root)
+}
 
 /// Renders the bounded `<available_skills>` XML catalog block for the system prompt.
 pub fn r#skills_to_prompt(catalog: &[Skill], workspace_root: &Path) -> String {

@@ -261,6 +261,19 @@ impl SkillExecuteTool {
                 ));
             }
         };
+        let sd_context = crate::skills::sd_check::SdExecuteContext {
+            skill_name: skill_name.to_string(),
+            bundle_root: prepared.root().map(Path::to_path_buf),
+            precomputed_bundle_sha256: Some(prepared.sd_bundle_sha256.clone()),
+            declared_version: prepared.declared_version.clone(),
+            task_id: lifecycle::task_key(
+                trusted_scope_field(args, &["task_id"]).as_deref(),
+                trusted_scope_field(args, &["run_id"]).as_deref(),
+                trusted_scope_field(args, &["parent_run_id"]).as_deref(),
+            ),
+            request_id: trusted_scope_field(args, &["request_id"]),
+            pinned_approval_id: trusted_scope_field(args, &["pinned_approval_id"]),
+        };
         let outcome = self
             .execute_resolved(
                 &root,
@@ -270,6 +283,7 @@ impl SkillExecuteTool {
                 RunMode::Managed {
                     timeout: self.managed_timeout,
                 },
+                &sd_context,
             )
             .await;
         // The adapter has killed and reaped the process tree and joined its

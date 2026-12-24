@@ -361,6 +361,53 @@ impl Default for AgentConfig {
     }
 }
 
+/// Sylvode SD Change Center (`sd.prx-skill-check/1`) preflight verification
+/// settings (`[skills.sd_check]` section).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsSdCheckConfig {
+    /// Enable SD Change Center verification across skill catalog display,
+    /// deliverable body/resource reads, and tool execution. Default: false.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Fail closed when a skill is unapproved, stale, revoked, expired, or
+    /// when the SD authority is unavailable. When false (observe mode),
+    /// offline authority is marked `unverified_observe_only`. Default: true.
+    #[serde(default = "default_sd_check_strict_mode")]
+    pub strict_mode: bool,
+    /// Path to the SD data directory containing `change-center.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
+    /// Optional path to the `sd` CLI binary invoked for live authority probes
+    /// (`sd --data-dir <dir> changes list --json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd_binary: Option<String>,
+    /// Explicit scope identifier matching SD Change Center `scope_id`.
+    /// Defaults to the canonical workspace directory path when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+    /// Optional JSONL path where every `sd.prx-skill-check/1` envelope is
+    /// appended, including offline or corrupted-authority denials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_log_path: Option<String>,
+}
+
+const fn default_sd_check_strict_mode() -> bool {
+    true
+}
+
+impl Default for SkillsSdCheckConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strict_mode: true,
+            data_dir: None,
+            sd_binary: None,
+            scope_id: None,
+            receipt_log_path: None,
+        }
+    }
+}
+
 /// Skills loading configuration (`[skills]` section). `Debug` masks the
 /// GitHub token (`redacted_debug!` in `config::schema`).
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -387,6 +434,10 @@ pub struct SkillsConfig {
     /// URL is printed before it is contacted.
     #[serde(default = "default_skills_sync_repositories")]
     pub sync_repositories: Vec<String>,
+    /// Sylvode SD Change Center (`sd.prx-skill-check/1`) preflight verification
+    /// configuration.
+    #[serde(default)]
+    pub sd_check: SkillsSdCheckConfig,
 }
 
 /// Default `[skills] sync_repositories`.
@@ -404,6 +455,7 @@ impl Default for SkillsConfig {
             openclaw_skills_dir: None,
             github_token: None,
             sync_repositories: default_skills_sync_repositories(),
+            sd_check: SkillsSdCheckConfig::default(),
         }
     }
 }

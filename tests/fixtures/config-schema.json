@@ -633,6 +633,10 @@
       "default": {
         "open_skills_dir": null,
         "openclaw_skills_dir": null,
+        "sd_check": {
+          "enabled": false,
+          "strict_mode": true
+        },
         "sync_repositories": [
           "https://github.com/besoeasy/open-skills",
           "https://github.com/openclaw/openclaw"
@@ -5530,6 +5534,14 @@
           ],
           "default": null
         },
+        "sd_check": {
+          "description": "Sylvode SD Change Center (`sd.prx-skill-check/1`) preflight verification\nconfiguration.",
+          "$ref": "#/$defs/SkillsSdCheckConfig",
+          "default": {
+            "enabled": false,
+            "strict_mode": true
+          }
+        },
         "sync_repositories": {
           "description": "Git repositories that `prx skills sync` and the `skills_manage` action\n`sync` clone or pull. Default: the two community repositories below.\nAn empty list makes sync do nothing. The repository whose name is\n`openclaw` is sparse-cloned (`skills/` only) into `openclaw_skills_dir`;\nat most one other repository is cloned into `open_skills_dir`. Each\nURL is printed before it is contacted.",
           "type": "array",
@@ -5644,6 +5656,50 @@
           "const": "auto"
         }
       ]
+    },
+    "SkillsSdCheckConfig": {
+      "description": "Sylvode SD Change Center (`sd.prx-skill-check/1`) preflight verification\nsettings (`[skills.sd_check]` section).",
+      "type": "object",
+      "properties": {
+        "data_dir": {
+          "description": "Path to the SD data directory containing `change-center.json`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Enable SD Change Center verification across skill catalog display,\ndeliverable body/resource reads, and tool execution. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "receipt_log_path": {
+          "description": "Optional JSONL path where every `sd.prx-skill-check/1` envelope is\nappended, including offline or corrupted-authority denials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope_id": {
+          "description": "Explicit scope identifier matching SD Change Center `scope_id`.\nDefaults to the canonical workspace directory path when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sd_binary": {
+          "description": "Optional path to the `sd` CLI binary invoked for live authority probes\n(`sd --data-dir <dir> changes list --json`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strict_mode": {
+          "description": "Fail closed when a skill is unapproved, stale, revoked, expired, or\nwhen the SD authority is unavailable. When false (observe mode),\noffline authority is marked `unverified_observe_only`. Default: true.",
+          "type": "boolean",
+          "default": true
+        }
+      }
     },
     "SlackConfig": {
       "description": "Slack bot channel configuration.",

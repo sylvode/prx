@@ -338,6 +338,9 @@ const ALLOWED_PROCESS_COMMANDS: &[&str] = &[
     "src/service/windows.rs::stop_windows_task::exec_checked(Command::new(\"schtasks\").args([\"/End\", \"/TN\", WINDOWS_TASK_LABEL])).await?;",
     "src/service/windows.rs::uninstall_windows_task::exec_checked(Command::new(\"schtasks\").args([\"/Delete\", \"/TN\", WINDOWS_TASK_LABEL, \"/F\"])).await?;",
     "src/skills/mod.rs::install_skill_from_source::let mut junction_cmd = tokio::process::Command::new(\"cmd\");",
+    // Read-only SD Change Center authority probe (`sd --data-dir <dir> changes list --json`):
+    // cleared env (only PATH/TMPDIR/LANG/LC_ALL), null stdin, JSON-verified output, fail-closed.
+    "src/skills/sd_check.rs::probe_sd_cli_changes::let mut cmd = Command::new(sd_binary);",
     "src/tools/mcp.rs::stdio_command::let mut cmd = Command::new(command);",
     "src/tools/message_send.rs::auto_generate_voice::let mut ffmpeg_cmd = tokio::process::Command::new(\"ffmpeg\");",
     "src/tools/message_send.rs::auto_generate_voice::let mut node_cmd = tokio::process::Command::new(\"node\");",

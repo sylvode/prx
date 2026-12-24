@@ -57,16 +57,17 @@ impl Tool for SkillsListTool {
 
     async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
         let workspace_skills = normalized_path(&self.workspace_dir.join("skills"));
-        let skills = crate::skills::load_skills_with_config(&self.workspace_dir, &self.config);
+        let skills = crate::skills::load_skills_unfiltered_with_config(&self.workspace_dir, &self.config);
         let mut records = skills
             .into_iter()
             .map(|skill| {
+                let bundle_root = crate::skills::resolve_skill_bundle_root(&skill, &self.workspace_dir);
                 let location = skill
                     .location
                     .unwrap_or_else(|| self.workspace_dir.join("skills").join(&skill.name));
                 let location_normalized = normalized_path(&location);
                 let trusted = location_normalized.starts_with(&workspace_skills);
-                json!({
+                let mut record = json!({
                     "name": skill.name,
                     "state": "active",
                     "description": skill.description,
@@ -83,7 +84,51 @@ impl Tool for SkillsListTool {
                             "unsupported_kind"
                         },
                     })).collect::<Vec<_>>(),
-                })
+                });
+                if self.config.skills.sd_check.enabled {
+                    let declared_version = crate::skills::sd_check::extract_declared_version_from_dir(&bundle_root)
+                        .or_else(|| (!skill.version.trim().is_empty()).then(|| skill.version.clone()));
+                    let verify_input = crate::skills::sd_check::SdVerifyInput {
+                        workspace_dir: &self.workspace_dir,
+                        config: &self.config.skills.sd_check,
+                        phase: crate::skills::sd_check::PrxConsumePhase::Catalog,
+                        execution_kind: crate::skills::sd_check::PrxExecutionKind::CatalogList,
+                        object_id: &skill.name,
+                        bundle_root: Some(&bundle_root),
+                        precomputed_bundle_sha256: None,
+                        declared_version: declared_version.as_deref(),
+                        task_id: None,
+                        request_id: None,
+                        pinned_approval_id: None,
+                        now_unix_override: None,
+                    };
+                    if let Some(obj) = record.as_object_mut() {
+                        match crate::skills::sd_check::verify_and_record(&verify_input) {
+                            Ok(outcome) => {
+                                let state_label = if outcome.envelope.verdict
+                                    == crate::skills::sd_check::PrxConsumeVerdict::PausedAuthorityUnavailable
+                                {
+                                    "paused_authority_unavailable"
+                                } else if outcome.envelope.verdict
+                                    == crate::skills::sd_check::PrxConsumeVerdict::UnverifiedObserveOnly
+                                {
+                                    "unverified_observe_only"
+                                } else if outcome.envelope.allow_delivery {
+                                    "active"
+                                } else {
+                                    "blocked_by_sd"
+                                };
+                                obj.insert("state".to_string(), json!(state_label));
+                                obj.insert("sd_check".to_string(), json!(outcome));
+                            }
+                            Err(error) => {
+                                obj.insert("state".to_string(), json!("blocked_by_sd"));
+                                obj.insert("sd_error".to_string(), json!(error.to_string()));
+                            }
+                        }
+                    }
+                }
+                record
             })
             .collect::<Vec<_>>();
         let installed = crate::skills::load_installed_workspace_skills(&self.workspace_dir);
@@ -353,21 +398,66 @@ impl SkillReadTool {
         let Some(read) = read else {
             return Ok(None);
         };
+        let sd_envelope = if self.config.skills.sd_check.enabled {
+            let execution_kind = if resource_path.map(str::trim).is_some_and(|path| !path.is_empty()) {
+                crate::skills::sd_check::PrxExecutionKind::ReadResource
+            } else {
+                crate::skills::sd_check::PrxExecutionKind::ReadBody
+            };
+            let declared_version = crate::skills::sd_check::extract_declared_version_from_dir(&read.bundle_dir);
+            let task_key = crate::skills::lifecycle::task_key(
+                trusted_scope_field(args, &["task_id"]).as_deref(),
+                trusted_scope_field(args, &["run_id"]).as_deref(),
+                trusted_scope_field(args, &["parent_run_id"]).as_deref(),
+            );
+            let request_id = trusted_scope_field(args, &["request_id"]);
+            let pinned_approval_id = trusted_scope_field(args, &["pinned_approval_id"]);
+            let outcome = crate::skills::sd_check::verify_and_record(&crate::skills::sd_check::SdVerifyInput {
+                workspace_dir: &self.workspace_dir,
+                config: &self.config.skills.sd_check,
+                phase: crate::skills::sd_check::PrxConsumePhase::Read,
+                execution_kind,
+                object_id: name,
+                bundle_root: Some(&read.bundle_dir),
+                precomputed_bundle_sha256: None,
+                declared_version: declared_version.as_deref(),
+                task_id: task_key.as_deref(),
+                request_id: request_id.as_deref(),
+                pinned_approval_id: pinned_approval_id.as_deref(),
+                now_unix_override: None,
+            })?;
+            if !outcome.envelope.allow_delivery {
+                anyhow::bail!(
+                    "SD skill check blocked read of managed skill '{name}' ({:?}): {}",
+                    outcome.envelope.verdict,
+                    outcome.envelope.reason
+                );
+            }
+            Some(outcome.envelope)
+        } else {
+            None
+        };
         let revision_id = read.pin.revision_id.as_str().to_owned();
+        let mut payload = json!({
+            "skill": name,
+            "resource": read.bundle_dir.join(&read.resource_path),
+            "skill_root": read.bundle_dir,
+            "trust": if read.untrusted_origin { "community_untrusted" } else { "workspace_trusted" },
+            "content": read.content,
+            "managed": true,
+            "revision_id": revision_id,
+            "generation": read.pin.generation,
+            "pinned": read.pinned,
+        });
+        if let Some(envelope) = sd_envelope
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("sd_check".to_string(), json!(envelope));
+        }
         Ok(Some((
             ToolResult {
                 success: true,
-                output: serde_json::to_string_pretty(&json!({
-                    "skill": name,
-                    "resource": read.bundle_dir.join(&read.resource_path),
-                    "skill_root": read.bundle_dir,
-                    "trust": if read.untrusted_origin { "community_untrusted" } else { "workspace_trusted" },
-                    "content": read.content,
-                    "managed": true,
-                    "revision_id": revision_id,
-                    "generation": read.pin.generation,
-                    "pinned": read.pinned,
-                }))?,
+                output: serde_json::to_string_pretty(&payload)?,
                 error: None,
             },
             revision_id,
@@ -387,6 +477,41 @@ impl SkillReadTool {
             return Ok((result, Some(revision_id)));
         }
         let (target, root, trusted) = self.resolve_target(name, resource_path)?;
+        let sd_envelope = if self.config.skills.sd_check.enabled {
+            let execution_kind = if resource_path.map(str::trim).is_some_and(|path| !path.is_empty()) {
+                crate::skills::sd_check::PrxExecutionKind::ReadResource
+            } else {
+                crate::skills::sd_check::PrxExecutionKind::ReadBody
+            };
+            let declared_version = crate::skills::sd_check::extract_declared_version_from_dir(&root);
+            let task_id = trusted_scope_field(args, &["task_id", "run_id", "parent_run_id"]);
+            let request_id = trusted_scope_field(args, &["request_id"]);
+            let pinned_approval_id = trusted_scope_field(args, &["pinned_approval_id"]);
+            let outcome = crate::skills::sd_check::verify_and_record(&crate::skills::sd_check::SdVerifyInput {
+                workspace_dir: &self.workspace_dir,
+                config: &self.config.skills.sd_check,
+                phase: crate::skills::sd_check::PrxConsumePhase::Read,
+                execution_kind,
+                object_id: name,
+                bundle_root: Some(&root),
+                precomputed_bundle_sha256: None,
+                declared_version: declared_version.as_deref(),
+                task_id: task_id.as_deref(),
+                request_id: request_id.as_deref(),
+                pinned_approval_id: pinned_approval_id.as_deref(),
+                now_unix_override: None,
+            })?;
+            if !outcome.envelope.allow_delivery {
+                anyhow::bail!(
+                    "SD skill check blocked read of skill '{name}' ({:?}): {}",
+                    outcome.envelope.verdict,
+                    outcome.envelope.reason
+                );
+            }
+            Some(outcome.envelope)
+        } else {
+            None
+        };
         let metadata = tokio::fs::metadata(&target).await?;
         if metadata.len() > MAX_SKILL_RESOURCE_BYTES {
             anyhow::bail!(
@@ -397,16 +522,23 @@ impl SkillReadTool {
         }
         let content = tokio::fs::read_to_string(&target).await?;
 
+        let mut payload = json!({
+            "skill": name,
+            "resource": target,
+            "skill_root": root,
+            "trust": if trusted { "workspace_trusted" } else { "community_untrusted" },
+            "content": content,
+        });
+        if let Some(envelope) = sd_envelope
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("sd_check".to_string(), json!(envelope));
+        }
+
         Ok((
             ToolResult {
                 success: true,
-                output: serde_json::to_string_pretty(&json!({
-                    "skill": name,
-                    "resource": target,
-                    "skill_root": root,
-                    "trust": if trusted { "workspace_trusted" } else { "community_untrusted" },
-                    "content": content,
-                }))?,
+                output: serde_json::to_string_pretty(&payload)?,
                 error: None,
             },
             None,
@@ -1467,8 +1599,12 @@ impl SkillExecuteTool {
         tools
     }
 
-    fn resolve(&self, skill_name: &str, tool_name: &str) -> anyhow::Result<(PathBuf, crate::skills::SkillTool)> {
-        let skill = crate::skills::load_skills_with_config(&self.workspace_dir, &self.config)
+    fn resolve(
+        &self,
+        skill_name: &str,
+        tool_name: &str,
+    ) -> anyhow::Result<(PathBuf, crate::skills::SkillTool, Option<String>)> {
+        let skill = crate::skills::load_skills_unfiltered_with_config(&self.workspace_dir, &self.config)
             .into_iter()
             .find(|skill| skill.name.eq_ignore_ascii_case(skill_name))
             .ok_or_else(|| anyhow::anyhow!("Unknown or disabled skill '{skill_name}'"))?;
@@ -1489,7 +1625,10 @@ impl SkillExecuteTool {
                 .ok_or_else(|| anyhow::anyhow!("Skill '{skill_name}' has an invalid location"))?
                 .to_path_buf()
         };
-        Ok((std::fs::canonicalize(root)?, tool))
+        let canonical_root = std::fs::canonicalize(root)?;
+        let declared_version = crate::skills::sd_check::extract_declared_version_from_dir(&canonical_root)
+            .or_else(|| (!skill.version.trim().is_empty()).then_some(skill.version));
+        Ok((canonical_root, tool, declared_version))
     }
 
     fn scalar_arguments(
@@ -1555,9 +1694,37 @@ impl SkillExecuteTool {
         arguments: BTreeMap<String, String>,
         cancellation: Option<CancellationToken>,
         mode: RunMode,
+        sd_context: &crate::skills::sd_check::SdExecuteContext,
     ) -> anyhow::Result<ToolResult> {
         if tool.command.trim().is_empty() {
             anyhow::bail!("Skill tool '{}' has an empty command", tool.name);
+        }
+        if self.config.skills.sd_check.enabled {
+            let managed = matches!(mode, RunMode::Managed { .. });
+            let execution_kind = crate::skills::sd_check::execution_kind_for(&tool.kind, managed)?;
+            let outcome = crate::skills::sd_check::verify_and_record(&crate::skills::sd_check::SdVerifyInput {
+                workspace_dir: &self.workspace_dir,
+                config: &self.config.skills.sd_check,
+                phase: crate::skills::sd_check::PrxConsumePhase::Execute,
+                execution_kind,
+                object_id: &sd_context.skill_name,
+                bundle_root: sd_context.bundle_root.as_deref(),
+                precomputed_bundle_sha256: sd_context.precomputed_bundle_sha256.as_deref(),
+                declared_version: sd_context.declared_version.as_deref(),
+                task_id: sd_context.task_id.as_deref(),
+                request_id: sd_context.request_id.as_deref(),
+                pinned_approval_id: sd_context.pinned_approval_id.as_deref(),
+                now_unix_override: None,
+            })?;
+            if !outcome.envelope.allow_delivery {
+                anyhow::bail!(
+                    "SD skill check blocked execution of skill '{}' tool '{}' ({:?}): {}",
+                    sd_context.skill_name,
+                    tool.name,
+                    outcome.envelope.verdict,
+                    outcome.envelope.reason
+                );
+            }
         }
         if tool.kind.eq_ignore_ascii_case("http") {
             let mut request = serde_json::Map::new();
@@ -1752,10 +1919,19 @@ impl Tool for SkillExecuteTool {
         {
             return Ok(result);
         }
-        let (root, tool) = self.resolve(&skill_name, &tool_name)?;
+        let (root, tool, declared_version) = self.resolve(&skill_name, &tool_name)?;
         self.refuse_projection(&root, &skill_name, &tool_name)?;
         let arguments = Self::scalar_arguments(&tool, args.get("arguments"))?;
-        self.execute_resolved(&root, &tool, arguments, cancellation, RunMode::Direct)
+        let sd_context = crate::skills::sd_check::SdExecuteContext {
+            skill_name: skill_name.clone(),
+            bundle_root: Some(root.clone()),
+            precomputed_bundle_sha256: None,
+            declared_version,
+            task_id: trusted_scope_field(&args, &["task_id", "run_id", "parent_run_id"]),
+            request_id: trusted_scope_field(&args, &["request_id"]),
+            pinned_approval_id: trusted_scope_field(&args, &["pinned_approval_id"]),
+        };
+        self.execute_resolved(&root, &tool, arguments, cancellation, RunMode::Direct, &sd_context)
             .await
     }
 

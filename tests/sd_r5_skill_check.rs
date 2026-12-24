@@ -223,14 +223,14 @@ fn build_config(
     cfg.autonomy.level = AutonomyLevel::Full;
     cfg.skills.open_skills_dir = Some(ws.join("empty-open-skills").display().to_string());
     cfg.skills.openclaw_skills_dir = Some(ws.join("empty-openclaw-skills").display().to_string());
-    cfg.skills.sd_check = SkillsSdCheckConfig {
+    cfg.skills.sd_check = Box::new(SkillsSdCheckConfig {
         enabled: true,
         strict_mode,
         data_dir: Some(data_dir.display().to_string()),
         sd_binary,
         scope_id,
         receipt_log_path,
-    };
+    });
     cfg
 }
 

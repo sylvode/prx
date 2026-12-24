@@ -395,6 +395,20 @@ const fn default_sd_check_strict_mode() -> bool {
     true
 }
 
+impl SkillsSdCheckConfig {
+    /// Returns `true` when every field equals its default value so default
+    /// configurations omit `[skills.sd_check]` from serialized payloads.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        !self.enabled
+            && self.strict_mode
+            && self.data_dir.is_none()
+            && self.sd_binary.is_none()
+            && self.scope_id.is_none()
+            && self.receipt_log_path.is_none()
+    }
+}
+
 impl Default for SkillsSdCheckConfig {
     fn default() -> Self {
         Self {
@@ -435,9 +449,9 @@ pub struct SkillsConfig {
     #[serde(default = "default_skills_sync_repositories")]
     pub sync_repositories: Vec<String>,
     /// Sylvode SD Change Center (`sd.prx-skill-check/1`) preflight verification
-    /// configuration.
-    #[serde(default)]
-    pub sd_check: SkillsSdCheckConfig,
+    /// configuration. Boxed to keep `Config` stack frames compact.
+    #[serde(default, skip_serializing_if = "SkillsSdCheckConfig::is_default")]
+    pub sd_check: Box<SkillsSdCheckConfig>,
 }
 
 /// Default `[skills] sync_repositories`.
@@ -455,7 +469,7 @@ impl Default for SkillsConfig {
             openclaw_skills_dir: None,
             github_token: None,
             sync_repositories: default_skills_sync_repositories(),
-            sd_check: SkillsSdCheckConfig::default(),
+            sd_check: Box::default(),
         }
     }
 }

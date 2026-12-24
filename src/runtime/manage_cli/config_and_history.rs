@@ -357,28 +357,57 @@ mod tests {
         );
     }
 
-    async fn fixture(edit: impl FnOnce(&mut Config)) -> (tempfile::TempDir, Config) {
-        let dir = tempfile::TempDir::new().expect("test: temp dir");
-        let mut config = Config {
-            config_path: dir.path().join("config.toml"),
-            workspace_dir: dir.path().join("workspace"),
-            default_provider: Some("openai".into()),
-            default_model: Some("gpt-4o".into()),
-            ..Config::default()
-        };
-        // The confirmation tests exercise the rule below Full (at Full none is demanded).
-        config.autonomy.level = openprx::security::AutonomyLevel::Supervised;
-        edit(&mut config);
-        config.save().await.expect("test: save");
-        let loaded = reload(&dir).await;
-        (dir, loaded)
+    fn fixture<'a>(
+        edit: impl FnOnce(&mut Config) + 'a,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (tempfile::TempDir, Config)> + 'a>> {
+        Box::pin(async move {
+            let dir = tempfile::TempDir::new().expect("test: temp dir");
+            let mut config = Config {
+                config_path: dir.path().join("config.toml"),
+                workspace_dir: dir.path().join("workspace"),
+                default_provider: Some("openai".into()),
+                default_model: Some("gpt-4o".into()),
+                ..Config::default()
+            };
+            // The confirmation tests exercise the rule below Full (at Full none is demanded).
+            config.autonomy.level = openprx::security::AutonomyLevel::Supervised;
+            edit(&mut config);
+            std::thread::Builder::new()
+                .stack_size(MAIN_THREAD_STACK_BYTES)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("test: runtime")
+                        .block_on(config.save())
+                        .expect("test: save");
+                })
+                .expect("test: spawn save thread")
+                .join()
+                .expect("test: save thread finished");
+            let loaded = reload(&dir).await;
+            (dir, loaded)
+        })
     }
 
     /// What the next `prx` invocation loads.
-    async fn reload(dir: &tempfile::TempDir) -> Config {
-        Config::load_or_init_with_config_dir(dir.path().to_str())
-            .await
-            .expect("test: load")
+    fn reload(dir: &tempfile::TempDir) -> std::pin::Pin<Box<dyn std::future::Future<Output = Config> + '_>> {
+        let dir_path = dir.path().to_string_lossy().into_owned();
+        Box::pin(async move {
+            std::thread::Builder::new()
+                .stack_size(MAIN_THREAD_STACK_BYTES)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("test: runtime")
+                        .block_on(Config::load_or_init_with_config_dir(Some(&dir_path)))
+                        .expect("test: load")
+                })
+                .expect("test: spawn load thread")
+                .join()
+                .expect("test: load thread finished")
+        })
     }
 
     /// The stack `prx` parses its command line on: the main thread's 8 MiB.
@@ -420,25 +449,55 @@ mod tests {
 
     /// Run `prx <args>` against `config` with `stdin` and `env`; returns the
     /// result and everything written to stdout.
-    async fn run_cli(args: &[&str], config: Config, stdin: &str, env: &[(&str, &str)]) -> (Result<()>, String) {
-        let mut out = Vec::new();
-        let mut input = stdin.as_bytes();
-        let lookup = |name: &str| {
-            env.iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_string())
-        };
-        let prompt = |_: &str| -> Result<String> { bail!("test: no terminal") };
-        let result = {
-            let mut io = Io {
-                out: &mut out,
-                stdin: &mut input,
-                env: &lookup,
-                prompt: &prompt,
-            };
-            Box::pin(run(manage_command(args), config, &mut io)).await
-        };
-        (result, String::from_utf8(out).expect("test: utf-8"))
+    fn run_cli<'a>(
+        args: &'a [&'a str],
+        config: Config,
+        stdin: &'a str,
+        env: &'a [(&'a str, &'a str)],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (Result<()>, String)> + 'a>> {
+        let cmd = manage_command(args);
+        let stdin_owned = stdin.to_owned();
+        let env_owned: Vec<(String, String)> = env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        Box::pin(async move {
+            // `prx` runs management commands on its 8 MiB main thread; in
+            // unoptimized builds, nested Config/rollback async frames exceed a
+            // 2 MiB test worker stack, so execute on a main-thread-sized stack.
+            std::thread::Builder::new()
+                .stack_size(MAIN_THREAD_STACK_BYTES)
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("test: runtime");
+                    rt.block_on(async move {
+                        let mut out = Vec::new();
+                        let mut input = stdin_owned.as_bytes();
+                        let lookup = |name: &str| {
+                            env_owned
+                                .iter()
+                                .find(|(key, _)| key == name)
+                                .map(|(_, value)| value.clone())
+                        };
+                        let prompt = |_: &str| -> Result<String> { bail!("test: no terminal") };
+                        let result = {
+                            let mut io = Io {
+                                out: &mut out,
+                                stdin: &mut input,
+                                env: &lookup,
+                                prompt: &prompt,
+                            };
+                            Box::pin(run(cmd, config, &mut io)).await
+                        };
+                        (result, String::from_utf8(out).expect("test: utf-8"))
+                    })
+                })
+                .expect("test: spawn cli thread")
+                .join()
+                .expect("test: cli thread finished")
+        })
     }
 
     fn stored(dir: &tempfile::TempDir) -> Vec<u8> {

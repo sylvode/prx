@@ -89,7 +89,14 @@ jobs: # security verification jobs
     name: Coverage # scheduled llvm-cov pass
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest # hosted Linux runner
-    timeout-minutes: 60 # full test coverage budget
+    timeout-minutes: 90 # cold-cache workspace coverage budget
+    env: # omit full DWARF debuginfo to stay within hosted-runner RAM + swap
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
     steps: # llvm-cov execution
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
@@ -127,7 +134,10 @@ jobs: # security verification jobs
     name: Fuzz Smoke # scheduled cargo-fuzz target check
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest # hosted Linux runner
-    timeout-minutes: 45 # fuzz smoke budget
+    timeout-minutes: 75 # cold-cache fuzz smoke budget
+    env: # bound parallel rustc RSS on hosted runner
+      CARGO_BUILD_JOBS: "4"
+      CARGO_INCREMENTAL: "0"
     steps: # cargo-fuzz execution
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
@@ -141,4 +151,4 @@ jobs: # security verification jobs
       - name: Ensure swap for hosted fuzz runner
         run: ./scripts/ci/ensure_hosted_swap.sh 24576
       - name: Fuzz JSON tool-call parser for 60 seconds
-        run: cargo +nightly fuzz run parse_tool_call_json -- -max_total_time=60
+        run: cargo +nightly fuzz run --dev parse_tool_call_json -- -max_total_time=60

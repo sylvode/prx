@@ -198,6 +198,8 @@ pub(crate) struct Inner {
     roster_cache: Mutex<roster::GroupRosterCache>,
     /// Per-turn cumulative mention tracker enforcing the 8-mention cap across chunks.
     turn_mentions: Mutex<roster::TurnMentionBudgets>,
+    /// Internal turn ids that delivered at least one successful `reply.react`.
+    reacted_turns: Mutex<std::collections::HashSet<String>>,
     /// Observed own `principal_id` from a self-echo frame, if seen.
     self_principal_id: Mutex<Option<String>>,
     expected_peer: Mutex<Option<u32>>,
@@ -335,6 +337,14 @@ impl Inner {
         self.slot_turns.lock().get(turn_id).map(|tm| tm.key.message.clone())
     }
 
+    pub(super) fn note_turn_reacted(&self, turn_id: &str) {
+        self.reacted_turns.lock().insert(turn_id.to_owned());
+    }
+
+    pub(super) fn turn_has_reaction(&self, turn_id: &str) -> bool {
+        self.reacted_turns.lock().contains(turn_id)
+    }
+
     fn bind_turn(&self, conversation_id: &str, turn_id: &str, token: CancellationToken) {
         if self.stopped_turns.lock().contains_key(turn_id) {
             // Claimed before an agent update stopped this instance.
@@ -394,6 +404,7 @@ impl Inner {
         self.rpc.turn_ids.unbind(turn_id);
         self.rpc.unbind_turn_token(turn_id);
         self.turn_mentions.lock().clear_turn(turn_id);
+        self.reacted_turns.lock().remove(turn_id);
         let mut turns = self.turns.lock();
         if let Some(slots) = turns.get_mut(conversation_id) {
             slots.retain(|slot| slot.turn_id != turn_id);
@@ -634,6 +645,12 @@ impl Inner {
         self.auth.clear_hello();
         self.clear_group_rosters();
         self.turn_mentions.lock().clear_turns(&lost_turn_ids);
+        {
+            let mut reacted = self.reacted_turns.lock();
+            for turn_id in &lost_turn_ids {
+                reacted.remove(turn_id);
+            }
+        }
         // A kept turn holds its conversation's slot until it releases it, so
         // no message of that conversation starts before its last frame.
         self.queue.drain_all_except(&kept);
@@ -1153,6 +1170,12 @@ impl RamfluxChannel {
     }
 
     #[cfg(test)]
+    #[must_use]
+    pub(crate) fn supports_reaction(&self) -> bool {
+        self.inner.auth.supports_reaction()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn fetch_group_peers_for_test(
         &self,
         conversation_id: &str,
@@ -1563,6 +1586,27 @@ impl RichChannel for RamfluxChannel {
             out.push_str(&addendum);
         }
         out
+    }
+
+    fn augment_turn_prompt(&self, prompt: &str, conversation_id: &str, message_id: &str) -> String {
+        let mut out = self.augment_prompt(prompt, conversation_id);
+        if let Some(addendum) = self.inner.reaction_prompt_addendum(message_id) {
+            out.push_str("\n\n");
+            out.push_str(&addendum);
+        }
+        out
+    }
+
+    fn supports_reactions(&self) -> bool {
+        self.inner.auth.supports_reaction()
+    }
+
+    async fn send_reaction(&self, reply: &super::rich::ReactReply) -> anyhow::Result<super::rich::ReactResult> {
+        outbound::send_react(&self.inner, reply).await
+    }
+
+    fn turn_has_reaction(&self, turn_id: &str) -> bool {
+        self.inner.turn_has_reaction(turn_id)
     }
 
     fn preferred_model(&self) -> Option<String> {

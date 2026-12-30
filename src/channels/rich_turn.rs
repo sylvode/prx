@@ -341,9 +341,11 @@ pub async fn complete_turn(
         return;
     };
     let failed = matches!(state, super::rich::TurnState::Failed);
+    let react_only =
+        matches!(state, super::rich::TurnState::Done) && text.trim().is_empty() && rich.turn_has_reaction(turn_id);
     if last_version > 0 {
         let version = last_version.saturating_add(1);
-        if failed {
+        if failed || react_only {
             close_stream(rich, conversation_id, turn_id, version, text).await;
         } else {
             finish_stream(channel, conversation_id, turn_id, version, text).await;

@@ -306,6 +306,12 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
             .iter()
             .any(|capability| capability == protocol::CAP_BRIDGE_REPLY_MENTIONS_V1),
     );
+    inner.auth.set_reaction(
+        hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == protocol::CAP_BRIDGE_REACTION_V1),
+    );
     inner.clear_group_rosters();
     inner.set_account(&hello.agent_account_id);
     let persona = inner.bound_persona.clone();

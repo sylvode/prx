@@ -6,14 +6,14 @@
 use super::Inner;
 use super::object_ref;
 use super::protocol::{
-    self, AttachmentFetchParams, AttachmentFetchResult, ReplyAttachmentParams, ReplySurfaceParams,
-    ReplyTaskProposeParams, ReplyTaskUpdateParams, ReplyTextParams, ReplyTypingParams, TaskStepWire, ToolEventParams,
-    TurnStatusParams,
+    self, AttachmentFetchParams, AttachmentFetchResult, ReplyAttachmentParams, ReplyReactParams, ReplyReactResult,
+    ReplySurfaceParams, ReplyTaskProposeParams, ReplyTaskUpdateParams, ReplyTextParams, ReplyTypingParams,
+    TaskStepWire, ToolEventParams, TurnStatusParams,
 };
 use super::rpc::{RpcFailure, RpcHub};
 use crate::channels::rich::{
-    AttachmentReply, RichReply, SurfaceReply, TaskProposeReply, TaskStep, TaskUpdateReply, TextReply, ToolEvent,
-    TurnState, TurnStatus, TypingReply,
+    AttachmentReply, ReactReply, ReactResult, RichReply, SurfaceReply, TaskProposeReply, TaskStep, TaskUpdateReply,
+    TextReply, ToolEvent, TurnState, TurnStatus, TypingReply,
 };
 use crate::tools::reply_attach::{OutputFile, OutputRefused, ReplyOutput, ReplyOutputSink};
 use serde::Serialize;
@@ -106,6 +106,7 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             );
             send_attachment(&inner.rpc, attachment).await
         }
+        RichReply::React(react) => send_react(inner, react).await.map(|_| ()),
     }
 }
 
@@ -136,6 +137,7 @@ fn reply_turn(reply: &RichReply) -> (&str, &str) {
         RichReply::TaskUpdate(update) => (&update.conversation_id, &update.turn_id),
         RichReply::TaskPropose(propose) => (&propose.conversation_id, &propose.turn_id),
         RichReply::Attachment(attachment) => (&attachment.conversation_id, &attachment.turn_id),
+        RichReply::React(react) => (&react.conversation_id, &react.turn_id),
     }
 }
 
@@ -623,6 +625,71 @@ async fn send_text(inner: &Inner, text: &TextReply) -> anyhow::Result<()> {
         }
         Err(error) => Err(anyhow::anyhow!(error)),
     }
+}
+
+pub async fn send_react(inner: &Inner, react: &ReactReply) -> anyhow::Result<ReactResult> {
+    if !inner.auth.supports_reaction() {
+        anyhow::bail!(
+            "ramflux host did not negotiate capability {}",
+            protocol::CAP_BRIDGE_REACTION_V1
+        );
+    }
+    if inner.turn_closed(&react.conversation_id, &react.turn_id) {
+        anyhow::bail!("cannot send reaction after turn terminal status");
+    }
+    let token = react.token.trim();
+    if token.is_empty() || token.chars().count() > 64 || token.chars().any(char::is_control) {
+        anyhow::bail!("reaction token must be a non-empty emoji or token without control characters");
+    }
+    let explicit_message_id = match react.message_id.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                anyhow::bail!("reaction message_id must not be empty or contain control characters");
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let resolved_message_id = explicit_message_id.or_else(|| inner.turn_message_id(&react.turn_id));
+    let idempotency_key = protocol::reply_react_idempotency_key(
+        &react.conversation_id,
+        &react.turn_id,
+        resolved_message_id.as_deref(),
+        token,
+        react.remove,
+    );
+    let params = ReplyReactParams {
+        conversation_id: &react.conversation_id,
+        turn_id: &react.turn_id,
+        message_id: resolved_message_id.as_deref(),
+        token,
+        remove: react.remove,
+        idempotency_key: &idempotency_key,
+    };
+    let value = serde_json::to_value(&params)?;
+    let response = inner
+        .rpc
+        .request(protocol::METHOD_REPLY_REACT, &value)
+        .await
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let parsed: ReplyReactResult = serde_json::from_value(response)
+        .map_err(|error| anyhow::anyhow!("invalid reply.react response from host: {error}"))?;
+    if !parsed.ok {
+        anyhow::bail!("ramflux host rejected reply.react (ok=false)");
+    }
+    inner.note_turn_reacted(&react.turn_id);
+    tracing::info!(
+        conversation_id = %react.conversation_id,
+        turn_id = %react.turn_id,
+        remove = react.remove,
+        "ramflux reply react"
+    );
+    Ok(ReactResult {
+        message_id: parsed.message_id,
+        token: parsed.token,
+        removed: parsed.removed,
+    })
 }
 
 pub async fn send_typing(rpc: &RpcHub, typing: &TypingReply) -> anyhow::Result<()> {

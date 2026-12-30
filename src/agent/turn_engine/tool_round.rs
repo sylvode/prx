@@ -291,6 +291,14 @@ pub(super) async fn run_tools(
     {
         state.used_task_plan_tool = true;
     }
+    if tool_calls.iter().zip(individual_results.iter()).any(|(call, result)| {
+        call.name == crate::tools::message_send::MESSAGE_SEND_TOOL_NAME
+            && result.executed
+            && result.succeeded()
+            && call.arguments.get("action").and_then(serde_json::Value::as_str) == Some("react")
+    }) {
+        state.sent_reaction_in_turn = true;
+    }
 
     // K-H3: the tool-result context hooks may replace the text the model reads
     // back or add a note. The notify event and the failure counters keep the raw

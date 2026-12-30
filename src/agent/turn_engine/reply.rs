@@ -82,6 +82,9 @@ pub(super) async fn finish_text_reply(
         return Ok(TextReply::Retry);
     }
     if is_empty_assistant_response(&response_text, false) {
+        if state.sent_reaction_in_turn {
+            return Ok(TextReply::Deliver(String::new()));
+        }
         if state.empty_response_retry_attempted {
             anyhow::bail!("model returned an empty response after one corrective retry");
         }

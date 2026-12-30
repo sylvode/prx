@@ -118,6 +118,7 @@ pub(super) struct TurnState {
     /// Whether this turn ever really dispatched a tool batch. A response that
     /// claims tool use while this is still false is a fabrication.
     pub(super) executed_any_tool_call: bool,
+    pub(super) sent_reaction_in_turn: bool,
     pub(super) overflow_recovery_passes: usize,
     pub(super) empty_response_retry_attempted: bool,
     pub(super) inject_empty_response_retry_instruction: bool,
@@ -165,6 +166,7 @@ impl TurnState {
             tool_summary_retry_attempted: false,
             inject_tool_summary_retry_instruction: false,
             executed_any_tool_call: false,
+            sent_reaction_in_turn: false,
             overflow_recovery_passes: 0,
             empty_response_retry_attempted: false,
             inject_empty_response_retry_instruction: false,

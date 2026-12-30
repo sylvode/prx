@@ -368,6 +368,7 @@ pub(super) fn build(
         bot_hops: Mutex::new(HashMap::new()),
         roster_cache: Mutex::new(super::roster::GroupRosterCache::default()),
         turn_mentions: Mutex::new(super::roster::TurnMentionBudgets::default()),
+        reacted_turns: Mutex::new(std::collections::HashSet::new()),
         self_principal_id: Mutex::new(None),
         expected_peer: Mutex::new(None),
         scopes: Mutex::new(HashMap::new()),

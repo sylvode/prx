@@ -39,6 +39,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     CAPABILITY_UNSOLICITED_TURN,
     CAP_BRIDGE_GROUP_ROSTER_V1,
     CAP_BRIDGE_REPLY_MENTIONS_V1,
+    CAP_BRIDGE_REACTION_V1,
 ];
 
 /// A host that lists this in `bridge.hello` capabilities gets `turn.status`
@@ -62,6 +63,10 @@ pub const CAP_BRIDGE_GROUP_ROSTER_V1: &str = "bridge_group_roster_v1";
 /// list on `reply.text` frames in group conversations.
 pub const CAP_BRIDGE_REPLY_MENTIONS_V1: &str = "bridge_reply_mentions_v1";
 
+/// A host that lists this in `bridge.hello` capabilities accepts `reply.react`
+/// emoji reaction requests.
+pub const CAP_BRIDGE_REACTION_V1: &str = "bridge_reaction_v1";
+
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
 pub const METHOD_INBOUND_MESSAGE: &str = "inbound.message";
@@ -77,6 +82,7 @@ pub const METHOD_REPLY_SURFACE: &str = "reply.surface";
 pub const METHOD_REPLY_TASK_UPDATE: &str = "reply.task_update";
 pub const METHOD_REPLY_TASK_PROPOSE: &str = "reply.task_propose";
 pub const METHOD_REPLY_ATTACHMENT: &str = "reply.attachment";
+pub const METHOD_REPLY_REACT: &str = "reply.react";
 pub const METHOD_REPLY_TYPING: &str = "reply.typing";
 pub const METHOD_TOOL_EVENT: &str = "tool.event";
 pub const METHOD_APPROVAL_REQUEST: &str = "approval.request";
@@ -446,6 +452,42 @@ pub struct GroupPeersResult {
     pub peers: Vec<GroupPeerInfo>,
     #[serde(default)]
     pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplyReactParams<'a> {
+    pub conversation_id: &'a str,
+    pub turn_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<&'a str>,
+    pub token: &'a str,
+    pub remove: bool,
+    pub idempotency_key: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReplyReactResult {
+    pub ok: bool,
+    pub message_id: String,
+    pub token: String,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// Deterministic idempotency key for one `reply.react` request.
+#[must_use]
+pub fn reply_react_idempotency_key(
+    conversation_id: &str,
+    turn_id: &str,
+    message_id: Option<&str>,
+    token: &str,
+    remove: bool,
+) -> String {
+    let op = if remove { "remove" } else { "add" };
+    let target = message_id.unwrap_or("");
+    let digest = sha256_hex(format!("reply.react\0{conversation_id}\0{turn_id}\0{target}\0{token}\0{op}").as_bytes());
+    let short = digest.get(..16).unwrap_or(digest.as_str());
+    format!("react:{turn_id}:{op}:{short}")
 }
 
 #[derive(Debug, Clone, Serialize)]

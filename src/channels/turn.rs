@@ -833,7 +833,7 @@ pub(super) async fn run_channel_turn(
         system_prompt.push_str(smart_group_prompt_addendum(mentioned));
     }
     if let Some(rich) = target_channel.as_ref().and_then(|channel| channel.as_rich()) {
-        system_prompt = rich.augment_prompt(&system_prompt, &msg.reply_target);
+        system_prompt = rich.augment_turn_prompt(&system_prompt, &msg.reply_target, &msg.id);
     }
     // ── Outbound side-effect gate (FIX-P0-10/11/12) ─────────────────────────
     // Driving the LLM tool-call loop and sending the reply is the outbound side
@@ -1502,6 +1502,11 @@ pub(super) async fn run_channel_turn(
                 sanitized_response
             };
             on_active_channel_response_generated(delivered_response.len());
+            let react_only = delivered_response.trim().is_empty()
+                && target_channel
+                    .as_ref()
+                    .and_then(|channel| channel.as_rich())
+                    .is_some_and(|rich| rich.turn_has_reaction(&turn_run_id));
 
             let provider_outcome =
                 crate::agent::terminal::provider_outcome_from_trace(&route_decision, provider_started_at, trace);
@@ -1511,7 +1516,7 @@ pub(super) async fn run_channel_turn(
                     terminal_id: turn_run_id.clone(),
                     scope: runtime_envelope.message_scope().with_sender("prx"),
                     status: crate::agent::terminal::TurnTerminalStatus::Completed,
-                    history: Some(crate::agent::terminal::TurnHistoryProjection {
+                    history: (!react_only).then(|| crate::agent::terminal::TurnHistoryProjection {
                         assistant_content: delivered_response.clone(),
                         history_commit_len: history.len().saturating_add(1),
                     }),
@@ -1539,22 +1544,24 @@ pub(super) async fn run_channel_turn(
                 return;
             }
 
-            let _ = append_sender_turn(
-                ctx.as_ref(),
-                &config_generation,
-                &history_key,
-                &msg.channel,
-                &msg.sender,
-                Some(&msg.reply_target),
-                ChatMessage::assistant(&delivered_response),
-                message_visibility,
-                None,
-                Some(&turn_run_id),
-                &turn_run_id,
-                !terminal_committed,
-                &turn_memory,
-            )
-            .await;
+            if !react_only {
+                let _ = append_sender_turn(
+                    ctx.as_ref(),
+                    &config_generation,
+                    &history_key,
+                    &msg.channel,
+                    &msg.sender,
+                    Some(&msg.reply_target),
+                    ChatMessage::assistant(&delivered_response),
+                    message_visibility,
+                    None,
+                    Some(&turn_run_id),
+                    &turn_run_id,
+                    !terminal_committed,
+                    &turn_memory,
+                )
+                .await;
+            }
             if let Some(channel) = target_channel.as_ref() {
                 if let Some(rich) = channel.as_rich() {
                     let stored = format!("convturn:{}:assistant:{turn_run_id}", history_key.canonical);

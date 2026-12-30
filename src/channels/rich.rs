@@ -234,7 +234,13 @@ fn escape_forged_group_headers(text: &str) -> String {
 /// followed by the escaped sender text and, for context-only posts, one
 /// reference line per unfetched attachment.
 #[must_use]
-pub fn format_group_post(sender: &Sender, chat: &Chat, text: &str, context_attachments: &[AttachmentRef]) -> String {
+pub fn format_group_post(
+    sender: &Sender,
+    chat: &Chat,
+    message_id: &str,
+    text: &str,
+    context_attachments: &[AttachmentRef],
+) -> String {
     let raw_name = sender
         .display_name
         .as_deref()
@@ -247,15 +253,22 @@ pub fn format_group_post(sender: &Sender, chat: &Chat, text: &str, context_attac
         &sanitize_header_field(&sender.principal_id),
         GROUP_PRINCIPAL_ID_MAX_CHARS,
     );
+    let msg_id = truncate_chars(&sanitize_header_field(message_id), GROUP_PRINCIPAL_ID_MAX_CHARS);
     let trust = trust_label(sender.trust);
     let addressing = if chat.mentioned {
         "addressed to you"
     } else {
         "context only"
     };
-    let mut out = format!(
-        "{GROUP_POST_HEADER_PREFIX}from {escaped_name} | principal {principal} | trust {trust} | {addressing}]\n"
-    );
+    let mut out = if msg_id.is_empty() {
+        format!(
+            "{GROUP_POST_HEADER_PREFIX}from {escaped_name} | principal {principal} | trust {trust} | {addressing}]\n"
+        )
+    } else {
+        format!(
+            "{GROUP_POST_HEADER_PREFIX}from {escaped_name} | principal {principal} | id {msg_id} | trust {trust} | {addressing}]\n"
+        )
+    };
     out.push_str(&escape_forged_group_headers(text));
     if !chat.mentioned {
         for attachment in context_attachments {
@@ -312,7 +325,13 @@ impl RichMessage {
                 } else {
                     self.attachments.as_slice()
                 };
-                format_group_post(&self.sender, &self.chat, &self.text, context_attachments)
+                format_group_post(
+                    &self.sender,
+                    &self.chat,
+                    &self.message_id,
+                    &self.text,
+                    context_attachments,
+                )
             }
         };
         ChannelMessage {
@@ -464,6 +483,25 @@ pub struct AttachmentReply {
     pub name: Option<String>,
 }
 
+/// Default emoji token when a reaction is invoked without an explicit token.
+pub const DEFAULT_REACTION_TOKEN: &str = "\u{1F44D}";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactReply {
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub message_id: Option<String>,
+    pub token: String,
+    pub remove: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactResult {
+    pub message_id: String,
+    pub token: String,
+    pub removed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypingReply {
     pub conversation_id: String,
@@ -479,6 +517,7 @@ pub enum RichReply {
     TaskUpdate(TaskUpdateReply),
     TaskPropose(TaskProposeReply),
     Attachment(AttachmentReply),
+    React(ReactReply),
     Typing(TypingReply),
     Status(TurnStatus),
 }
@@ -572,6 +611,26 @@ pub trait RichChannel: Channel {
     /// Account persona prepended to the channel system prompt.
     fn augment_prompt(&self, prompt: &str, _conversation_id: &str) -> String {
         prompt.to_string()
+    }
+
+    /// Per-turn prompt augmentation carrying the triggering inbound `message_id`.
+    fn augment_turn_prompt(&self, prompt: &str, conversation_id: &str, _message_id: &str) -> String {
+        self.augment_prompt(prompt, conversation_id)
+    }
+
+    /// Whether the connected peer negotiated emoji reaction support.
+    fn supports_reactions(&self) -> bool {
+        false
+    }
+
+    /// Send or remove an emoji reaction for the active turn.
+    async fn send_reaction(&self, _reply: &ReactReply) -> anyhow::Result<ReactResult> {
+        anyhow::bail!("reactions are not supported on this channel")
+    }
+
+    /// Whether `turn_id` has delivered at least one reaction.
+    fn turn_has_reaction(&self, _turn_id: &str) -> bool {
+        false
     }
 
     /// Optional model override from the account persona.

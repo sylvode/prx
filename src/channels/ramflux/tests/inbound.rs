@@ -58,7 +58,7 @@ async fn text_reply_and_message_round_trip() {
     assert_eq!(channel_message.reply_target, "conv-1");
     assert_eq!(
         channel_message.content,
-        "[group post | from \"(no name)\" | principal human-1 | trust verified | addressed to you]\nhello bridge"
+        "[group post | from \"(no name)\" | principal human-1 | id m1 | trust verified | addressed to you]\nhello bridge"
     );
     assert!(channel_message.is_group_hint);
     host.send(&json!({

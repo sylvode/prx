@@ -263,19 +263,23 @@ fn channel_message_send_parameters_schema() -> serde_json::Value {
                 },
                 "emoji": {
                     "type": "string",
-                    "description": "'react': the emoji, e.g. 👍."
+                    "description": "'react': emoji or reaction token (defaults to 👍 on rich bridge channels; required on Signal)."
+                },
+                "remove": {
+                    "type": "boolean",
+                    "description": "'react' (rich bridge channels): set true to remove an existing reaction (default false)."
                 },
                 "target_author": {
                     "type": "string",
-                    "description": "'react': author of the target message."
+                    "description": "'react' (Signal): author of the target message."
                 },
                 "target_timestamp": {
                     "type": "integer",
-                    "description": "'react': timestamp (ms) of the target message."
+                    "description": "'react' (Signal): timestamp (ms) of the target message."
                 },
                 "message_id": {
                     "type": "string",
-                    "description": "'edit'/'delete'/'unsend': platform message id (ms timestamp on Signal)."
+                    "description": "'react' (rich bridge channels, optional — defaults to current message), 'edit'/'delete'/'unsend': platform message id (ms timestamp on Signal)."
                 },
                 "thread_id": {
                     "type": "string",
@@ -293,7 +297,7 @@ fn channel_message_send_parameters_schema() -> serde_json::Value {
             },
             crate::tools::schema::ActionRequirement {
                 action: "react",
-                required: &["emoji", "target_author", "target_timestamp"],
+                required: &[],
             },
             crate::tools::schema::ActionRequirement {
                 action: "edit",
@@ -816,6 +820,139 @@ impl Tool for MessageSendTool {
             }
 
             "react" => {
+                if let Some(rich) = channel.as_rich() {
+                    let react_channel_name = channel.name();
+                    if let Some(requested) = requested_channel(&args)
+                        && requested != react_channel_name
+                    {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!(
+                                "Reactions cannot be redirected: action='react' is always delivered by the \
+                                 '{react_channel_name}' handle, so channel='{requested}' cannot be honoured. \
+                                 Drop 'channel', or use action='send' to reach '{requested}'."
+                            )),
+                        });
+                    }
+                    let Some(active) = crate::channels::rich_turn::active_turn() else {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some("Reactions on this channel require an active turn.".into()),
+                        });
+                    };
+                    if let Some(scope_chat) = args
+                        .get("_prx_scope")
+                        .and_then(|scope| scope.get("chat_id"))
+                        .and_then(serde_json::Value::as_str)
+                        && scope_chat != active.conversation_id
+                    {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some("Reaction conversation does not match the active turn scope.".into()),
+                        });
+                    }
+                    if let Some(explicit_target) = args
+                        .get("target")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        && explicit_target != active.conversation_id
+                    {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(
+                                "Reactions cannot target a different conversation than the active turn.".into(),
+                            ),
+                        });
+                    }
+                    if let Err(error) =
+                        self.authorize_outbound(&args, react_channel_name, react_channel_name, &active.conversation_id)
+                    {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(error),
+                        });
+                    }
+                    if !rich.supports_reactions() {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(
+                                "Reactions are not supported by the connected bridge host \
+                                 (capability 'bridge_reaction_v1' not negotiated)."
+                                    .into(),
+                            ),
+                        });
+                    }
+                    let token = match args.get("emoji") {
+                        None | Some(serde_json::Value::Null) => {
+                            crate::channels::rich::DEFAULT_REACTION_TOKEN.to_owned()
+                        }
+                        Some(serde_json::Value::String(raw)) if !raw.trim().is_empty() => raw.trim().to_owned(),
+                        Some(_) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(
+                                    "Invalid 'emoji' parameter for react action: must be a non-empty string.".into(),
+                                ),
+                            });
+                        }
+                    };
+                    let remove = match args.get("remove") {
+                        None | Some(serde_json::Value::Null) => false,
+                        Some(serde_json::Value::Bool(flag)) => *flag,
+                        Some(_) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some("Invalid 'remove' parameter for react action: must be a boolean.".into()),
+                            });
+                        }
+                    };
+                    let message_id = match args.get("message_id") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(serde_json::Value::String(raw)) if !raw.trim().is_empty() => Some(raw.trim().to_owned()),
+                        Some(_) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(
+                                    "Invalid 'message_id' parameter for react action: must be a non-empty string."
+                                        .into(),
+                                ),
+                            });
+                        }
+                    };
+                    let reply = crate::channels::rich::ReactReply {
+                        conversation_id: active.conversation_id,
+                        turn_id: active.turn_id,
+                        message_id,
+                        token,
+                        remove,
+                    };
+                    return match rich.send_reaction(&reply).await {
+                        Ok(result) => {
+                            let verb = if result.removed { "removed from" } else { "added to" };
+                            Ok(ToolResult {
+                                success: true,
+                                output: format!("Reaction '{}' {verb} message {}", result.token, result.message_id),
+                                error: None,
+                            })
+                        }
+                        Err(error) => Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!("Failed to send reaction: {error}")),
+                        }),
+                    };
+                }
+
                 let recipient = match target {
                     Some(r) if !r.is_empty() => r,
                     _ => {

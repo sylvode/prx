@@ -474,12 +474,23 @@ impl ToolExecutionService {
         } else {
             effective_level
         };
+        let in_turn_rich_reaction = effective_level == crate::security::AutonomyLevel::Supervised
+            && decision != ToolExecutionDecision::Deny
+            && is_in_turn_rich_reaction(&descriptor.public_name, &command.arguments, context.channel());
+        let decision = if in_turn_rich_reaction && decision == ToolExecutionDecision::Ask {
+            ToolExecutionDecision::Allow
+        } else {
+            decision
+        };
         let prx_operator_ask = decision == ToolExecutionDecision::Ask || preset_approved;
         // A preset is the operator's standing answer: it skips the bridge's
-        // forced prompt. Without one the bridge forces its prompt as before.
+        // forced prompt. Without one the bridge forces its prompt as before,
+        // except for an in-turn rich-channel emoji reaction (`action="react"`),
+        // which stays within the active turn's own conversation like `reply.text`.
         let channel_policy_ask = channel_gate.as_ref().is_some_and(|gate| gate.force_ask)
             && decision == ToolExecutionDecision::Allow
-            && !preset_approved;
+            && !preset_approved
+            && !in_turn_rich_reaction;
         // The call's effective level decides, not Main's configured level.
         let decision = if channel_policy_ask && !full {
             ToolExecutionDecision::Ask
@@ -1688,4 +1699,37 @@ fn insert_optional(map: &mut serde_json::Map<String, serde_json::Value>, key: &s
     if let Some(value) = value {
         map.insert(key.to_string(), serde_json::Value::String(value.to_string()));
     }
+}
+
+/// True when a `message_send(action="react")` call stays strictly within the
+/// active rich channel turn's own conversation and channel.
+fn is_in_turn_rich_reaction(public_name: &str, arguments: &serde_json::Value, current_channel: &str) -> bool {
+    if public_name != crate::tools::message_send::MESSAGE_SEND_TOOL_NAME {
+        return false;
+    }
+    if arguments.get("action").and_then(serde_json::Value::as_str) != Some("react") {
+        return false;
+    }
+    let Some(active) = crate::channels::rich_turn::active_turn() else {
+        return false;
+    };
+    if let Some(requested_channel) = arguments
+        .get("channel")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && requested_channel != current_channel
+    {
+        return false;
+    }
+    if let Some(explicit_target) = arguments
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && explicit_target != active.conversation_id
+    {
+        return false;
+    }
+    true
 }

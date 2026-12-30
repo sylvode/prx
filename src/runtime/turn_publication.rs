@@ -65,6 +65,14 @@ pub(crate) fn surface_policy(
         &tiering,
         surface == crate::tools::capability::turn_state::TurnSurfaceKind::Interactive,
     );
+    if channel_surface {
+        direct_names.extend(
+            ["message_send", "reply_attach"]
+                .into_iter()
+                .filter(|name| !tiering.always_exclude.iter().any(|excluded| excluded == name))
+                .map(str::to_owned),
+        );
+    }
     if surface == crate::tools::capability::turn_state::TurnSurfaceKind::Server {
         direct_names.extend(
             ["sessions_send", "session_status"]
@@ -560,5 +568,46 @@ mod chat_sessions_surface_tests {
         let policy = surface_policy(TurnSurfaceKind::Interactive, &tiering);
         assert!(!policy.direct_names.contains("sessions_spawn"));
         assert!(policy.excluded_names.contains("sessions_spawn"));
+    }
+
+    #[test]
+    fn channel_surface_keeps_message_send_and_reply_attach_direct_and_honors_exclusions() {
+        let mut deferred = crate::config::ToolTieringConfig::default();
+        deferred.defer_unlisted = Some(true);
+        let channel_policy = surface_policy(TurnSurfaceKind::Channel, &deferred);
+        assert!(
+            channel_policy.direct_names.contains("message_send"),
+            "channel surface must keep message_send direct when unlisted tools are deferred"
+        );
+        assert!(
+            channel_policy.direct_names.contains("reply_attach"),
+            "channel surface must keep reply_attach direct when unlisted tools are deferred"
+        );
+
+        let default_channel_policy =
+            surface_policy(TurnSurfaceKind::Channel, &crate::config::ToolTieringConfig::default());
+        assert!(default_channel_policy.direct_names.contains("message_send"));
+        assert!(default_channel_policy.direct_names.contains("reply_attach"));
+
+        // Non-channel deferred surfaces must not receive channel-only direct tools.
+        for surface in [
+            TurnSurfaceKind::Interactive,
+            TurnSurfaceKind::Cron,
+            TurnSurfaceKind::Xin,
+        ] {
+            let other = surface_policy(surface, &deferred);
+            assert!(!other.direct_names.contains("message_send"));
+            assert!(!other.direct_names.contains("reply_attach"));
+        }
+
+        // Negative controls: explicit always_exclude and channel_exclude both filter them out.
+        let mut excluded = deferred;
+        excluded.always_exclude.push("message_send".to_owned());
+        excluded.channel_exclude.push("reply_attach".to_owned());
+        let filtered = surface_policy(TurnSurfaceKind::Channel, &excluded);
+        assert!(!filtered.direct_names.contains("message_send"));
+        assert!(filtered.excluded_names.contains("message_send"));
+        assert!(!filtered.direct_names.contains("reply_attach"));
+        assert!(filtered.excluded_names.contains("reply_attach"));
     }
 }

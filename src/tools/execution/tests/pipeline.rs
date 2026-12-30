@@ -197,3 +197,109 @@ async fn idempotent_tool_execution_replays_persisted_terminal_without_reexecutio
     assert_eq!(replay.model_content, first.model_content);
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn supervised_in_turn_rich_reaction_skips_approval_while_other_actions_and_redirects_still_ask() {
+    let run_id = "run-supervised-react";
+    let mut ctx = context();
+    ctx.envelope.run_id = Some(run_id.to_owned());
+    ctx.envelope.channel = Some("ramflux".to_owned());
+    ctx.chat_id = "dm:d1".to_owned();
+    let denied = || ToolApprovalDecision::Denied {
+        cause: ApprovalDenialCause::UserRejected,
+        reason: "test denied".to_owned(),
+    };
+
+    // Positive control: in-turn rich react under Supervised skips approval prompt.
+    let allow_fixture = fixture();
+    let allow_service = allow_fixture.service("message_send", Vec::new(), ToolExecutionDecision::Ask, denied(), true);
+    let outcome = crate::channels::rich_turn::scope("dm:d1", run_id, async {
+        allow_service
+            .execute(
+                ToolExecutionCommand::new(
+                    "message_send",
+                    serde_json::json!({ "value": "ok", "action": "react", "emoji": "👍" }),
+                ),
+                ctx.clone(),
+                None,
+            )
+            .await
+    })
+    .await;
+    assert_eq!(outcome.status, ToolExecutionStatus::Succeeded);
+    assert_eq!(allow_fixture.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !allow_fixture.stages.lock().iter().any(|stage| *stage == "approval"),
+        "in-turn rich react must not invoke approval stage"
+    );
+
+    // Negative controls: non-react action, foreign target, cross-channel redirect, and no active turn must still ask (and here deny).
+    for (label, with_scope, args) in [
+        (
+            "send_action",
+            true,
+            serde_json::json!({ "value": "ok", "action": "send", "message": "hi" }),
+        ),
+        (
+            "foreign_target",
+            true,
+            serde_json::json!({ "value": "ok", "action": "react", "target": "dm:other", "emoji": "👍" }),
+        ),
+        (
+            "cross_channel",
+            true,
+            serde_json::json!({ "value": "ok", "action": "react", "channel": "telegram", "emoji": "👍" }),
+        ),
+        (
+            "no_active_turn",
+            false,
+            serde_json::json!({ "value": "ok", "action": "react", "emoji": "👍" }),
+        ),
+    ] {
+        let neg_fixture = fixture();
+        let neg_service = neg_fixture.service("message_send", Vec::new(), ToolExecutionDecision::Ask, denied(), true);
+        let res = if with_scope {
+            crate::channels::rich_turn::scope("dm:d1", run_id, async {
+                neg_service
+                    .execute(ToolExecutionCommand::new("message_send", args), ctx.clone(), None)
+                    .await
+            })
+            .await
+        } else {
+            neg_service
+                .execute(ToolExecutionCommand::new("message_send", args), ctx.clone(), None)
+                .await
+        };
+        assert_eq!(
+            res.status,
+            ToolExecutionStatus::ApprovalDenied,
+            "{label} must still require approval"
+        );
+        assert_eq!(neg_fixture.calls.load(Ordering::SeqCst), 0);
+    }
+
+    // Negative control: explicit Policy Deny is never bypassed even for in-turn rich react.
+    let deny_fixture = fixture();
+    let deny_service = deny_fixture.service(
+        "message_send",
+        Vec::new(),
+        ToolExecutionDecision::Deny,
+        approved(),
+        true,
+    );
+    let denied_outcome = crate::channels::rich_turn::scope("dm:d1", run_id, async {
+        deny_service
+            .execute(
+                ToolExecutionCommand::new(
+                    "message_send",
+                    serde_json::json!({ "value": "ok", "action": "react", "emoji": "👍" }),
+                ),
+                ctx.clone(),
+                None,
+            )
+            .await
+    })
+    .await;
+    assert_eq!(denied_outcome.status, ToolExecutionStatus::Denied);
+    assert_eq!(deny_fixture.calls.load(Ordering::SeqCst), 0);
+}

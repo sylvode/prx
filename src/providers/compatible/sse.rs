@@ -8,8 +8,8 @@ use super::wire::{
 use super::{MAX_STREAMED_TOOL_CALL_INDEX, STREAM_DECODER_LABEL};
 use crate::providers::liveness;
 use crate::providers::tensvode_strict::{
-    ActiveAttemptContext, MonotonicClockRecord, ObservedTvHeaders, StrictTvEvalSession, has_visible_character,
-    header_tv_request_id_from_headers, validate_strict_tool_calls,
+    ActiveAttemptContext, AttemptReceiptGuard, InlineThinkVisibilityFilter, MonotonicClockRecord, ObservedTvHeaders,
+    StrictTvEvalSession, has_visible_character, header_tv_request_id_from_headers, validate_strict_tool_calls,
 };
 use crate::providers::traits::{
     ChatMessage, StreamChunk, StreamError, StreamResult, ToolCall as ProviderToolCall, ToolCallChunk,
@@ -316,11 +316,13 @@ pub(super) fn flush_tool_call_buffer_checked(buf: &[ToolCallBuffer], strict: boo
                 entry.name
             )));
         }
-        let args = if entry.arguments.trim().is_empty() {
-            "{}".to_owned()
-        } else {
-            entry.arguments.clone()
-        };
+        if entry.arguments.trim().is_empty() {
+            return Err(StreamError::Provider(format!(
+                "strict Tensvode stream tool_call '{}' (id='{id}') at index {idx} received empty arguments",
+                entry.name
+            )));
+        }
+        let args = entry.arguments.clone();
         provider_calls.push(ProviderToolCall {
             id: id.to_owned(),
             name: entry.name.trim().to_owned(),
@@ -337,96 +339,6 @@ pub(super) fn flush_tool_call_buffer_checked(buf: &[ToolCallBuffer], strict: boo
     }
     validate_strict_tool_calls(&provider_calls).map_err(|err| StreamError::Provider(err.to_string()))?;
     Ok(chunks)
-}
-
-/// Track inline `<think>...</think>` state across streamed text chunks so hidden reasoning blocks
-/// never trigger visible-text TTFT clocks.
-struct InlineThinkVisibilityFilter {
-    in_think: bool,
-    carry: String,
-}
-
-impl InlineThinkVisibilityFilter {
-    const fn new() -> Self {
-        Self {
-            in_think: false,
-            carry: String::new(),
-        }
-    }
-
-    fn feed(&mut self, delta: &str) -> String {
-        self.carry.push_str(delta);
-        let mut visible = String::new();
-        loop {
-            if self.in_think {
-                if let Some(end_idx) = self.carry.find("</think>") {
-                    self.carry.drain(..end_idx + "</think>".len());
-                    self.in_think = false;
-                } else {
-                    // Keep only enough tail bytes to match a split `</think>` tag.
-                    let keep = "</think>".len().saturating_sub(1);
-                    if self.carry.len() > keep {
-                        let cut = floor_char_boundary(&self.carry, self.carry.len() - keep);
-                        self.carry.drain(..cut);
-                    }
-                    break;
-                }
-            } else if let Some(start_idx) = self.carry.find("<think>") {
-                if let Some(prefix) = self.carry.get(..start_idx) {
-                    visible.push_str(prefix);
-                }
-                self.carry.drain(..start_idx + "<think>".len());
-                self.in_think = true;
-            } else {
-                // Emit everything except a possible partial `<think>` prefix at the end.
-                let keep = partial_tag_suffix_len(&self.carry, "<think>");
-                let emit_end = self.carry.len().saturating_sub(keep);
-                if emit_end > 0
-                    && let Some(prefix) = self.carry.get(..emit_end)
-                {
-                    visible.push_str(prefix);
-                }
-                if emit_end > 0 {
-                    self.carry.drain(..emit_end);
-                }
-                break;
-            }
-        }
-        visible
-    }
-
-    fn finish(&mut self) -> String {
-        if self.in_think {
-            self.carry.clear();
-            String::new()
-        } else {
-            std::mem::take(&mut self.carry)
-        }
-    }
-}
-
-const fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn partial_tag_suffix_len(s: &str, tag: &str) -> usize {
-    let max_check = tag.len().saturating_sub(1).min(s.len());
-    for len in (1..=max_check).rev() {
-        let start = s.len() - len;
-        if s.is_char_boundary(start)
-            && let (Some(tail), Some(prefix)) = (s.get(start..), tag.get(..len))
-            && tail == prefix
-        {
-            return len;
-        }
-    }
-    0
 }
 
 pub(crate) fn sse_bytes_to_chunks(
@@ -449,6 +361,9 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
 
     crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
         let strict_mode = eval_ctx.as_ref().is_some_and(|(s, _)| s.is_strict());
+        let mut attempt_guard = eval_ctx
+            .as_ref()
+            .map(|(eval, attempt)| AttemptReceiptGuard::new(Arc::clone(eval), attempt.clone()));
         // Buffer for incomplete lines
         let mut buffer = String::new();
         // Byte-level decoder: HTTP chunk boundaries do not respect UTF-8
@@ -475,6 +390,9 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
             Ok(_) => {}
             Err(e) => {
                 if let Some((ref eval, ref attempt)) = eval_ctx {
+                    if let Some(ref mut g) = attempt_guard {
+                        g.disarm();
+                    }
                     eval.record_request_attempt(
                         attempt,
                         None,
@@ -496,6 +414,34 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
         let observed_tv_headers = ObservedTvHeaders::from_header_map(response.headers());
         let header_tv_req_id = header_tv_request_id_from_headers(response.headers());
         let header_response_id = crate::providers::traits::response_id_from_headers(response.headers());
+
+        // Immediately validate response x-tv-* identity headers and x-tv-request-id echo before
+        // emitting any streamed text delta or executing any tool call (`CONTRACT-ALIGN.md §3.1`).
+        if let Some((ref eval, ref attempt)) = eval_ctx
+            && let Err(err) =
+                eval.verify_response_headers(attempt, header_tv_req_id.as_deref(), Some(&observed_tv_headers))
+        {
+            let detail = err.to_string();
+            clocks.response_end_mono_us = Some(eval.elapsed_us());
+            if let Some(ref mut g) = attempt_guard {
+                g.disarm();
+            }
+            eval.record_request_attempt(
+                attempt,
+                None,
+                header_tv_req_id.as_deref().or(header_response_id.as_deref()),
+                Some(observed_tv_headers),
+                &[],
+                "",
+                clocks,
+                "protocol_error",
+                Some("response_header_verification_failed"),
+                Some(&detail),
+            );
+            let _ = tx.send(Err(StreamError::Provider(detail))).await;
+            return;
+        }
+
         let mut stream_response_id: Option<String> = None;
         let mut stream_model: Option<String> = None;
         let mut bytes_stream = liveness::watch(response, STREAM_DECODER_LABEL, liveness::Framing::Sse);
@@ -503,6 +449,9 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
         macro_rules! record_stream_fail {
             ($class:expr, $detail:expr) => {
                 if let Some((ref eval, ref attempt)) = eval_ctx {
+                    if let Some(ref mut g) = attempt_guard {
+                        g.disarm();
+                    }
                     clocks.response_end_mono_us = Some(eval.elapsed_us());
                     let srv_id = stream_response_id
                         .as_deref()
@@ -524,13 +473,42 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
             };
         }
 
+        macro_rules! record_stream_cancelled {
+            () => {
+                if let Some((ref eval, ref attempt)) = eval_ctx {
+                    if let Some(ref mut g) = attempt_guard {
+                        g.disarm();
+                    }
+                    clocks.response_end_mono_us = Some(eval.elapsed_us());
+                    let srv_id = stream_response_id
+                        .as_deref()
+                        .or(header_tv_req_id.as_deref())
+                        .or(header_response_id.as_deref());
+                    eval.record_request_attempt(
+                        attempt,
+                        stream_model.as_deref(),
+                        srv_id,
+                        Some(observed_tv_headers.clone()),
+                        &completed_tool_calls,
+                        &visible_accum,
+                        clocks.clone(),
+                        "cancelled",
+                        Some("stream_cancelled"),
+                        Some("SSE consumer closed or cancelled before stream completion"),
+                    );
+                }
+            };
+        }
+
         loop {
             // Stop reading as soon as nobody consumes the stream (the turn
-            // ended or was cancelled). The streaming client has
-            // no whole-request deadline, so otherwise this task and its
-            // connection would wait on a silent server indefinitely.
+            // ended or was cancelled). Record a cancelled receipt before returning
+            // so tv.jsonl never has an orphan request_id.
             let next = tokio::select! {
-                () = tx.closed() => return,
+                () = tx.closed() => {
+                    record_stream_cancelled!();
+                    return;
+                }
                 next = bytes_stream.next() => next,
             };
             let Some(item) = next else {
@@ -581,6 +559,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
                                 if let Some(usage) = event.usage {
                                     saw_usage = true;
                                     if tx.send(Ok(StreamChunk::usage(usage))).await.is_err() {
+                                        record_stream_cancelled!();
                                         return;
                                     }
                                 }
@@ -605,6 +584,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
                                         chunk = chunk.with_token_estimate();
                                     }
                                     if tx.send(Ok(chunk)).await.is_err() {
+                                        record_stream_cancelled!();
                                         return; // Receiver dropped
                                     }
                                 }
@@ -615,6 +595,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
                                         chunk = chunk.with_token_estimate();
                                     }
                                     if tx.send(Ok(chunk)).await.is_err() {
+                                        record_stream_cancelled!();
                                         return; // Receiver dropped
                                     }
                                 }
@@ -639,6 +620,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
                                     if !streaming.is_empty()
                                         && tx.send(Ok(StreamChunk::tool_call_chunk(streaming))).await.is_err()
                                     {
+                                        record_stream_cancelled!();
                                         return; // Receiver dropped
                                     }
                                 }
@@ -704,6 +686,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
                                         if !calls.is_empty()
                                             && tx.send(Ok(StreamChunk::tool_call_chunk(calls))).await.is_err()
                                         {
+                                            record_stream_cancelled!();
                                             return; // Receiver dropped
                                         }
                                     }
@@ -829,6 +812,7 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
             let accumulator = crate::llm::route_decision::ProviderUsageAccumulator::new();
             let usage = accumulator.finish_or_estimate_completion_chars(completion_chars);
             if tx.send(Ok(StreamChunk::usage(usage))).await.is_err() {
+                record_stream_cancelled!();
                 return;
             }
         }
@@ -836,7 +820,10 @@ pub(crate) fn sse_bytes_to_chunks_with_eval(
         let effective_response_id = stream_response_id.clone().or_else(|| header_response_id.clone());
         if let Some((ref eval, ref attempt)) = eval_ctx {
             clocks.response_end_mono_us = Some(eval.elapsed_us());
-            if let Err(err) = eval.verify_response_integrity(
+            if let Some(ref mut g) = attempt_guard {
+                g.disarm();
+            }
+            if let Err(err) = eval.verify_response_body_and_tools(
                 attempt,
                 stream_model.as_deref(),
                 header_tv_req_id.as_deref(),

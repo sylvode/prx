@@ -51,6 +51,11 @@ struct StrictTestServerState {
     omit_tool_call_id: bool,
     duplicate_tool_call_ids: bool,
     malformed_tool_args: bool,
+    empty_tool_args_sse: bool,
+    strip_all_tv_headers: bool,
+    omit_echo_req_id: bool,
+    omit_file_sha_header: bool,
+    hold_sse_open_after_first_chunk: bool,
     drift_profile_gen_after_first_chat: bool,
 }
 
@@ -82,6 +87,11 @@ impl StrictTestServerState {
             omit_tool_call_id: false,
             duplicate_tool_call_ids: false,
             malformed_tool_args: false,
+            empty_tool_args_sse: false,
+            strip_all_tv_headers: false,
+            omit_echo_req_id: false,
+            omit_file_sha_header: false,
+            hold_sse_open_after_first_chunk: false,
             drift_profile_gen_after_first_chat: false,
         }
     }
@@ -208,28 +218,37 @@ async fn spawn_strict_tv_server(state: StrictTestServerState) -> (u16, tokio::ta
                     }
 
                     let mut resp_headers = HeaderMap::new();
-                    let pairs = [
-                        ("x-tv-request-id", echoed_req),
-                        ("x-tv-model-id", resp_model.clone()),
-                        ("x-tv-model-role", st.role.clone()),
-                        (
-                            "x-tv-file-sha256",
-                            st.override_header_file_sha
-                                .clone()
-                                .unwrap_or_else(|| st.file_sha256.clone()),
-                        ),
-                        ("x-tv-graph-sha256", st.graph_sha256.clone()),
-                        ("x-tv-plan-sha256", st.plan_sha256.clone()),
-                        ("x-tv-tokenizer-sha256", st.tokenizer_sha256.clone()),
-                        ("x-tv-template-sha256", st.template_sha256.clone()),
-                        ("x-tv-gate-sha256", st.gate_sha256.clone()),
-                        ("x-tv-model-generation", st.model_generation.to_string()),
-                        ("x-tv-profile-generation", pgen.to_string()),
-                        ("x-tv-device", st.device.clone()),
-                    ];
-                    for (k, v) in pairs {
-                        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
-                            resp_headers.insert(hn, hv);
+                    if !st.strip_all_tv_headers {
+                        let pairs = [
+                            ("x-tv-request-id", echoed_req),
+                            ("x-tv-model-id", resp_model.clone()),
+                            ("x-tv-model-role", st.role.clone()),
+                            (
+                                "x-tv-file-sha256",
+                                st.override_header_file_sha
+                                    .clone()
+                                    .unwrap_or_else(|| st.file_sha256.clone()),
+                            ),
+                            ("x-tv-graph-sha256", st.graph_sha256.clone()),
+                            ("x-tv-plan-sha256", st.plan_sha256.clone()),
+                            ("x-tv-tokenizer-sha256", st.tokenizer_sha256.clone()),
+                            ("x-tv-template-sha256", st.template_sha256.clone()),
+                            ("x-tv-gate-sha256", st.gate_sha256.clone()),
+                            ("x-tv-model-generation", st.model_generation.to_string()),
+                            ("x-tv-profile-generation", pgen.to_string()),
+                            ("x-tv-device", st.device.clone()),
+                        ];
+                        for (k, v) in pairs {
+                            if st.omit_echo_req_id && k == "x-tv-request-id" {
+                                continue;
+                            }
+                            if st.omit_file_sha_header && k == "x-tv-file-sha256" {
+                                continue;
+                            }
+                            if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v))
+                            {
+                                resp_headers.insert(hn, hv);
+                            }
                         }
                     }
 
@@ -275,9 +294,30 @@ async fn spawn_strict_tv_server(state: StrictTestServerState) -> (u16, tokio::ta
                         return (StatusCode::OK, resp_headers, Json(payload)).into_response();
                     }
 
+                    if st.hold_sse_open_after_first_chunk {
+                        let first_chunk = format!(
+                            "data: {{\"id\":\"{resp_id}\",\"model\":\"{resp_model}\",\"choices\":[{{\"delta\":{{\"content\":\"partial \"}}}}]}}\n\n"
+                        );
+                        let body_stream = futures_util::stream::once(async move {
+                            Ok::<_, std::io::Error>(first_chunk)
+                        })
+                        .chain(futures_util::stream::once(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                            Ok::<_, std::io::Error>("data: [DONE]\n\n".to_owned())
+                        }));
+                        return (StatusCode::OK, resp_headers, axum::body::Body::from_stream(body_stream))
+                            .into_response();
+                    }
+
                     let sse_body = if st.truncate_sse_without_done {
                         format!(
                             "data: {{\"id\":\"{resp_id}\",\"model\":\"{resp_model}\",\"choices\":[{{\"delta\":{{\"content\":\"partial\"}}}}]}}\n\n"
+                        )
+                    } else if st.empty_tool_args_sse {
+                        format!(
+                            "data: {{\"id\":\"{resp_id}\",\"model\":\"{resp_model}\",\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_empty\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"\"}}}}]}}}}]}}\n\n\
+                             data: {{\"id\":\"{resp_id}\",\"model\":\"{resp_model}\",\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
+                             data: [DONE]\n\n"
                         )
                     } else if body.get("tools").is_some() && !has_tool_result {
                         let id_field = if st.omit_tool_call_id {
@@ -368,6 +408,7 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
         None,
         &manifest,
         &clean_rel,
+        &[],
     )
     .expect("matching route passes");
     assert_eq!(resolved, "http://127.0.0.1:18896/v1");
@@ -382,6 +423,7 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
             None,
             &manifest,
             &clean_rel,
+            &[],
         )
         .is_err()
     );
@@ -396,6 +438,7 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
             None,
             &manifest,
             &clean_rel,
+            &[],
         )
         .is_err()
     );
@@ -412,6 +455,7 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
             None,
             &manifest,
             &with_fallback,
+            &[],
         )
         .is_err()
     );
@@ -430,6 +474,30 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
             None,
             &manifest,
             &with_model_fb,
+            &[],
+        )
+        .is_err()
+    );
+
+    // Non-empty config.model_routes fails closed (prevents RouterProvider escape).
+    let escape_route = vec![crate::config::ModelRouteConfig {
+        settings: crate::config::model_settings::ModelSettings::default(),
+        hint: "fast".to_owned(),
+        provider: "openai".to_owned(),
+        model: "gpt-4o".to_owned(),
+        api_key: None,
+        credential_ref: None,
+    }];
+    assert!(
+        validate_strict_tensvode_route(
+            "tensvode",
+            "ink-s23",
+            Some("http://127.0.0.1:18896/v1"),
+            None,
+            None,
+            &manifest,
+            &clean_rel,
+            &escape_route,
         )
         .is_err()
     );
@@ -444,6 +512,7 @@ fn strict_route_validation_rejects_endpoint_conflicts_and_fallbacks() {
             None,
             &manifest,
             &clean_rel,
+            &[],
         )
         .is_err()
     );
@@ -484,6 +553,14 @@ fn strict_tool_history_correlation_and_visible_character_filter() {
         ChatMessage::tool(json!({"tool_call_id": "call_unknown", "content": "X"}).to_string()),
     ];
     assert!(validate_strict_tool_history(&wrong_id).is_err());
+
+    // Partial multi-tool backfill (missing call_b result) MUST fail closed.
+    let partial_backfill = vec![
+        ChatMessage::user("read both"),
+        ChatMessage::assistant(assistant_envelope.clone()),
+        ChatMessage::tool(json!({"tool_call_id": "call_a", "content": "A"}).to_string()),
+    ];
+    assert!(validate_strict_tool_history(&partial_backfill).is_err());
 
     // Missing tool_call_id fails closed.
     let missing_id = vec![
@@ -530,6 +607,7 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
         "ink-s23",
         Some(&format!("http://127.0.0.1:{port}/v1")),
         &ReliabilityConfig::default(),
+        &[],
     )
     .expect("build eval session")
     .expect("active session");
@@ -628,9 +706,14 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
     .expect("non-streaming chat succeeds");
     assert_eq!(non_stream_resp.text.as_deref(), Some("non-stream ok"));
 
+    // Verify `<think>` filtering and non-latching `t_final_visible_ns` on streamed deltas.
+    eval.note_stream_visible_delta("<think>hidden thoughts</think>");
+    eval.note_stream_visible_delta("first ");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let visible_reply = "\u{10d2}\u{10d0}\u{10db}\u{10d0}\u{10e0}\u{10ef}\u{10dd}\u{10d1}\u{10d0} \u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{1f980}";
     eval.note_terminal_visible_text(visible_reply);
-    eval.record_turn_summary(Some(visible_reply), "completed", Some(0), None);
+    eval.record_turn_summary(Some(visible_reply), "completed", Some(0), None)
+        .expect("flush prx.jsonl receipts");
     handle.abort();
 
     // Verify outbound correlation headers sent on every physical request.
@@ -648,48 +731,159 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
     }
     assert_ne!(hdrs[0].get("x-tv-request-id"), hdrs[1].get("x-tv-request-id"));
 
-    // Parse every prx.jsonl line and assert schema + monotonic clocks + tool-only null TTFT.
+    // Mirror TV's exact `PrxTurnReceiptV1` struct (non-Optional required fields + u64 model_generation)
+    // to prove 100% cross-repo deserialization & verifier compatibility.
+    #[derive(serde::Deserialize)]
+    struct TvCompatObservedHeaders {
+        model_generation: Option<u64>,
+        profile_generation: Option<u64>,
+        file_sha256: Option<String>,
+        graph_sha256: Option<String>,
+        plan_sha256: Option<String>,
+        device: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct TvCompatToolCall {
+        call_id: String,
+        #[allow(dead_code)]
+        name: String,
+        #[allow(dead_code)]
+        args_sha256: String,
+        executed: bool,
+        result_sha256: String,
+        follow_up_request_id: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct TvCompatPrxTurnReceiptV1 {
+        schema: String,
+        #[allow(dead_code)]
+        run_id: String,
+        session_id: String,
+        turn_id: String,
+        attempt_id: String,
+        request_id: String,
+        case_id: String,
+        arm: String,
+        provider: String,
+        model_id: String,
+        endpoint: String,
+        stream: bool,
+        messages_sha256: String,
+        tools_schema_sha256: String,
+        t_submit_ns: u64,
+        t_request_send_ns: u64,
+        t_first_visible_text_ns: Option<u64>,
+        t_first_tool_delta_ns: Option<u64>,
+        t_tool_args_done_ns: Option<u64>,
+        t_tool_exec_done_ns: Option<u64>,
+        t_final_visible_ns: Option<u64>,
+        #[allow(dead_code)]
+        t_ready_ns: Option<u64>,
+        #[allow(dead_code)]
+        process_start_ns: Option<u64>,
+        process_exit_ns: Option<u64>,
+        tool_calls: Vec<TvCompatToolCall>,
+        observed_headers: TvCompatObservedHeaders,
+        answer_sha256: String,
+        terminal_state: String,
+        exit_code: i32,
+        retry_count: u64,
+        fallback_count: u64,
+    }
+
     let raw_lines = std::fs::read_to_string(&receipt_path).expect("read prx.jsonl");
     let lines: Vec<PrxEvalReceiptLine> = raw_lines
         .lines()
         .map(|l| serde_json::from_str(l).expect("parse prx.jsonl line"))
         .collect();
+    let tv_lines: Vec<TvCompatPrxTurnReceiptV1> = raw_lines
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("must deserialize into TV PrxTurnReceiptV1"))
+        .collect();
     assert_eq!(
         lines.len(),
-        5,
-        "expected 3 requests + 1 tool_execution + 1 turn_summary"
+        3,
+        "expected exactly 1 row per physical HTTP request_id (3 total, zero duplicates)"
     );
-    for line in &lines {
-        assert_eq!(line.schema, PRX_EVAL_RECEIPT_SCHEMA_V1);
-        assert_eq!(line.case_id.as_deref(), Some("case-strict-001"));
+    let expected_endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let mut seen_req_ids = std::collections::BTreeSet::new();
+    for row in &tv_lines {
+        assert_eq!(row.schema, PRX_EVAL_RECEIPT_SCHEMA_V1);
+        assert_eq!(row.case_id, "case-strict-001");
+        assert_eq!(row.arm, "ND");
+        assert_eq!(row.provider, "tensvode");
+        assert_eq!(row.model_id, "ink-s23");
+        assert_eq!(row.endpoint, expected_endpoint);
+        assert_ne!(row.session_id, "");
+        assert_ne!(row.turn_id, "");
+        assert_ne!(row.attempt_id, "");
+        assert_ne!(row.messages_sha256, "");
+        assert_ne!(row.tools_schema_sha256, "");
+        assert_ne!(row.answer_sha256, "");
+        assert_eq!(row.terminal_state, "completed");
+        assert_eq!(row.exit_code, 0);
+        assert_eq!(row.retry_count, 0);
+        assert_eq!(row.fallback_count, 0);
+        assert!(row.t_request_send_ns >= row.t_submit_ns);
+        assert!(row.t_final_visible_ns.is_some_and(|fin| fin >= row.t_submit_ns));
+        assert!(row.process_exit_ns.is_some());
+        assert_eq!(row.observed_headers.model_generation, Some(0));
+        assert_eq!(row.observed_headers.profile_generation, Some(0));
+        assert_eq!(
+            row.observed_headers.file_sha256.as_deref(),
+            Some(state.file_sha256.as_str())
+        );
+        assert_eq!(
+            row.observed_headers.graph_sha256.as_deref(),
+            Some(state.graph_sha256.as_str())
+        );
+        assert_eq!(
+            row.observed_headers.plan_sha256.as_deref(),
+            Some(state.plan_sha256.as_str())
+        );
+        assert_eq!(row.observed_headers.device.as_deref(), Some("metal"));
+        assert!(
+            seen_req_ids.insert(row.request_id.clone()),
+            "duplicate request_id `{}` in prx.jsonl",
+            row.request_id
+        );
     }
-    // Request 1: tool-only streaming -> t_first_visible_text_ns MUST be None, clocks.ttft_ms MUST be None.
-    assert_eq!(lines[0].record_kind, "request");
-    assert_eq!(lines[0].stream, Some(true));
-    assert_eq!(lines[0].t_first_visible_text_ns, None);
+    // Request 1: tool-only streaming -> t_first_visible_text_ns MUST be None, clocks.ttft_ms MUST be None,
+    // and tool call MUST be executed with real result_sha256 and non-self-referencing follow_up_request_id == req_2.
+    assert!(tv_lines[0].stream);
+    assert_eq!(tv_lines[0].t_first_visible_text_ns, None);
     assert_eq!(lines[0].clocks.ttft_ms, None);
-    assert!(lines[0].t_first_tool_delta_ns.is_some());
-    assert!(lines[0].t_tool_args_done_ns.is_some());
-    assert_eq!(lines[0].tool_calls.len(), 1);
-    assert_eq!(lines[0].tool_calls[0].call_id, "call_alpha");
-    assert!(lines[0].observed_headers.is_some());
-    // Request 2: visible text streaming -> t_first_visible_text_ns & ttft_ms MUST be Some.
-    assert_eq!(lines[2].record_kind, "request");
-    assert_eq!(lines[2].stream, Some(true));
-    assert!(lines[2].t_first_visible_text_ns.is_some());
-    assert!(lines[2].clocks.ttft_ms.is_some());
-    assert_eq!(lines[2].clocks.non_stream_response_ms, None);
+    assert!(tv_lines[0].t_first_tool_delta_ns.is_some());
+    assert!(tv_lines[0].t_tool_args_done_ns.is_some());
+    assert!(tv_lines[0].t_tool_exec_done_ns.is_some());
+    assert_eq!(tv_lines[0].tool_calls.len(), 1);
+    assert_eq!(tv_lines[0].tool_calls[0].call_id, "call_alpha");
+    assert!(tv_lines[0].tool_calls[0].executed);
+    assert_eq!(tv_lines[0].tool_calls[0].result_sha256, sha256_hex(b"readme-content"));
+    assert_eq!(
+        tv_lines[0].tool_calls[0].follow_up_request_id.as_deref(),
+        Some(tv_lines[1].request_id.as_str())
+    );
+    assert_ne!(
+        tv_lines[0].tool_calls[0].follow_up_request_id.as_deref(),
+        Some(tv_lines[0].request_id.as_str())
+    );
+    // Request 2: visible text streaming -> t_first_visible_text_ns & ttft_ms MUST be Some,
+    // and t_final_visible_ns MUST strictly advance past t_first_visible_text_ns (not latched at TTFT!).
+    assert!(tv_lines[1].stream);
+    let r2_first = tv_lines[1].t_first_visible_text_ns.expect("r2 ttft");
+    let r2_final = tv_lines[1].t_final_visible_ns.expect("r2 final visible");
+    assert!(
+        r2_final > r2_first,
+        "t_final_visible_ns ({r2_final}) must exceed TTFT ({r2_first})"
+    );
+    assert!(lines[1].clocks.ttft_ms.is_some());
+    assert_eq!(lines[1].clocks.non_stream_response_ms, None);
     // Request 3: non-streaming -> stream=false, non_stream_response_ms Some, ttft_ms None.
-    assert_eq!(lines[3].record_kind, "request");
-    assert_eq!(lines[3].stream, Some(false));
-    assert_eq!(lines[3].clocks.ttft_ms, None);
-    assert!(lines[3].clocks.non_stream_response_ms.is_some());
-    // Turn summary carries exit_code=0 and backfilled follow_up_request_id.
-    assert_eq!(lines[4].record_kind, "turn_summary");
-    assert_eq!(lines[4].exit_code, Some(0));
-    assert!(lines[4].process_exit_ns.is_some());
-    assert_eq!(lines[4].tool_calls.len(), 1);
-    assert_eq!(lines[4].tool_calls[0].follow_up_request_id, lines[2].request_id);
+    assert!(!tv_lines[2].stream);
+    assert_eq!(lines[2].clocks.ttft_ms, None);
+    assert!(lines[2].clocks.non_stream_response_ms.is_some());
+    assert_eq!(tv_lines[2].answer_sha256, sha256_hex(visible_reply.as_bytes()));
 }
 
 #[tokio::test]
@@ -717,6 +911,7 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
             "ink-s23",
             Some(&format!("http://127.0.0.1:{port}/v1")),
             &ReliabilityConfig::default(),
+            &[],
         )
         .expect("build")
         .expect("active");
@@ -771,6 +966,7 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
             "ink-s23",
             Some(&format!("http://127.0.0.1:{port}/v1")),
             &ReliabilityConfig::default(),
+            &[],
         )
         .expect("build")
         .expect("active");
@@ -825,6 +1021,18 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
                 as Box<dyn Fn(&mut StrictTestServerState)>,
         ),
         (
+            "strip_all_tv_headers",
+            Box::new(|st: &mut StrictTestServerState| st.strip_all_tv_headers = true),
+        ),
+        (
+            "omit_echo_req_id",
+            Box::new(|st: &mut StrictTestServerState| st.omit_echo_req_id = true),
+        ),
+        (
+            "omit_file_sha_header",
+            Box::new(|st: &mut StrictTestServerState| st.omit_file_sha_header = true),
+        ),
+        (
             "echo_req_id_mismatch",
             Box::new(|st: &mut StrictTestServerState| st.override_echo_req_id = Some("wrong-req-id".to_owned())),
         ),
@@ -861,6 +1069,7 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
             "ink-s23",
             Some(&format!("http://127.0.0.1:{port}/v1")),
             &ReliabilityConfig::default(),
+            &[],
         )
         .expect("build")
         .expect("active");
@@ -905,6 +1114,7 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
             "ink-s23",
             Some(&format!("http://127.0.0.1:{port}/v1")),
             &ReliabilityConfig::default(),
+            &[],
         )
         .expect("build")
         .expect("active");
@@ -967,6 +1177,7 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
             "ink-s23",
             Some(&format!("http://127.0.0.1:{port}/v1")),
             &ReliabilityConfig::default(),
+            &[],
         )
         .expect("build")
         .expect("active");
@@ -986,6 +1197,187 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
         assert!(
             chunks.iter().any(Result::is_err),
             "truncated SSE without [DONE] or finish_reason must fail closed"
+        );
+        handle.abort();
+    }
+
+    // 6. SSE missing x-tv-* headers MUST fail closed BEFORE emitting any text delta chunk!
+    {
+        let mut st = StrictTestServerState::healthy();
+        st.strip_all_tv_headers = true;
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: None,
+                evaluation_case: None,
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build")
+        .expect("active");
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        let chunks: Vec<_> = scope_tv_eval_session(Some(eval), async {
+            provider
+                .stream_chat_with_history(&[ChatMessage::user("hi")], "ink-s23", 0.0, StreamOptions::new(true))
+                .collect()
+                .await
+        })
+        .await;
+        assert_eq!(chunks.len(), 1, "must fail on first item before streaming deltas");
+        assert!(chunks[0].is_err(), "missing x-tv-* SSE headers must fail immediately");
+        handle.abort();
+    }
+
+    // 7. Strict SSE empty tool arguments (`""`) MUST fail closed instead of rewriting to `"{}"`.
+    {
+        let mut st = StrictTestServerState::healthy();
+        st.empty_tool_args_sse = true;
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: None,
+                evaluation_case: None,
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build")
+        .expect("active");
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        let chunks: Vec<_> = scope_tv_eval_session(Some(eval), async {
+            provider
+                .stream_chat_with_history(&[ChatMessage::user("hi")], "ink-s23", 0.0, StreamOptions::new(true))
+                .collect()
+                .await
+        })
+        .await;
+        assert!(
+            chunks.iter().any(Result::is_err),
+            "empty strict SSE tool arguments must fail closed"
+        );
+        handle.abort();
+    }
+
+    // 8. Dropping an active mid-flight SSE stream early (C09 cancel) MUST persist a `"cancelled"` prx.jsonl receipt.
+    {
+        let mut st = StrictTestServerState::healthy();
+        st.hold_sse_open_after_first_chunk = true;
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        let rp = tmp.path().join("cancel.prx.jsonl");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: Some(rp.clone()),
+                evaluation_case: Some("C09".to_owned()),
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build")
+        .expect("active");
+        eval.begin_turn(Some("s-cancel"), "t-cancel");
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        scope_tv_eval_session(Some(Arc::clone(&eval)), async {
+            let mut stream = provider.stream_chat_with_history(
+                &[ChatMessage::user("cancel me")],
+                "ink-s23",
+                0.0,
+                StreamOptions::new(true),
+            );
+            // Read only one chunk and drop the stream to simulate cancellation.
+            let _ = stream.next().await;
+            drop(stream);
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let raw = std::fs::read_to_string(&rp).expect("cancelled receipt must exist");
+        let rows: Vec<PrxEvalReceiptLine> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid receipt"))
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].terminal_state, "cancelled");
+        assert_eq!(rows[0].exit_code, 1);
+        handle.abort();
+    }
+
+    // 9. Auxiliary chat_with_tools in strict mode rejects missing tool_call.id (no UUID fabrication)
+    //    and unwritable --receipt-out fails closed on record_turn_summary.
+    {
+        let mut st = StrictTestServerState::healthy();
+        st.omit_tool_call_id = true;
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: Some(tmp.path().to_path_buf()), // directory path -> write must fail closed!
+                evaluation_case: Some("case-io".to_owned()),
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build")
+        .expect("active");
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        let err = scope_tv_eval_session(Some(Arc::clone(&eval)), async {
+            provider
+                .chat_with_tools(&[ChatMessage::user("hi")], &[], "ink-s23", 0.0)
+                .await
+        })
+        .await
+        .expect_err("strict chat_with_tools must reject missing tool_call.id");
+        assert!(err.to_string().contains("missing server-assigned id"), "err={err}");
+        assert!(
+            eval.record_turn_summary(Some("done"), "completed", Some(0), None)
+                .is_err(),
+            "unwritable --receipt-out path must fail closed"
         );
         handle.abort();
     }

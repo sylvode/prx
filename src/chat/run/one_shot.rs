@@ -189,9 +189,13 @@ pub async fn run_message(
         &resolved_model,
         config.api_url.as_deref(),
         &config.reliability,
+        &config.model_routes,
     )?;
-    if eval_session.as_ref().is_some_and(|s| !s.allows_retries()) {
-        config.reliability.provider_retries = 0;
+    if let Some(ref eval) = eval_session {
+        eval.set_buffered_stdout_mode(true);
+        if !eval.allows_retries() {
+            config.reliability.provider_retries = 0;
+        }
     }
     crate::channels::terminal::reserve_stdout_for_reply();
     // Xin work this run waits for was created from now on.
@@ -223,7 +227,7 @@ pub async fn run_message(
         Ok(Some(reply)) => reply,
         Ok(None) => {
             if let Some(ref eval) = eval_session {
-                eval.record_turn_summary(None, "failed", Some(1), Some("the chat turn produced no outcome"));
+                let _ = eval.record_turn_summary(None, "failed", Some(1), Some("the chat turn produced no outcome"));
             }
             anyhow::bail!("the chat turn produced no outcome");
         }
@@ -233,7 +237,7 @@ pub async fn run_message(
             TurnFailureNote::Refused { reply } => OneShotReply::Refused(reply),
             TurnFailureNote::Failed { .. } => {
                 if let Some(ref eval) = eval_session {
-                    eval.record_turn_summary(None, "failed", Some(1), Some(&error.to_string()));
+                    let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&error.to_string()));
                 }
                 return Err(error);
             }
@@ -253,13 +257,13 @@ pub async fn run_message(
     match reply {
         OneShotReply::Answered(text) => {
             if let Some(ref eval) = eval_session {
-                eval.record_turn_summary(Some(&text), "completed", Some(0), None);
+                eval.record_turn_summary(Some(&text), "completed", Some(0), None)?;
             }
             Ok(())
         }
         OneShotReply::Refused(reply) => {
             if let Some(ref eval) = eval_session {
-                eval.record_turn_summary(Some(&reply), "refused", Some(ONE_SHOT_REFUSAL_EXIT_CODE), None);
+                let _ = eval.record_turn_summary(Some(&reply), "refused", Some(ONE_SHOT_REFUSAL_EXIT_CODE), None);
             }
             Err(OneShotRefused { reply }.into())
         }

@@ -685,6 +685,10 @@ async fn handle_joint_regression(args: JointRegressionCliArgs) -> Result<String>
         }
         return Ok(serde_json::to_string_pretty(&report)?);
     }
+    let manifest_endpoint = match require_tv_manifest.as_deref() {
+        Some(path) => crate::providers::tensvode_strict::TvEvaluationManifest::from_path(path)?.endpoint,
+        None => None,
+    };
     let endpoint = tv_endpoint
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -698,12 +702,7 @@ async fn handle_joint_regression(args: JointRegressionCliArgs) -> Result<String>
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
-        .or_else(|| {
-            require_tv_manifest
-                .as_deref()
-                .and_then(|p| crate::providers::tensvode_strict::TvEvaluationManifest::from_path(p).ok())
-                .and_then(|m| m.endpoint)
-        })
+        .or(manifest_endpoint)
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "live joint-regression requires --tv-endpoint (or PRX_TENSVODE_BASE_URL / --require-tv-manifest); pass --mock for offline verification"

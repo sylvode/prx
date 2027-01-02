@@ -841,16 +841,21 @@ async fn evaluate_live_domain(
                 }
                 Err(_) => false,
             };
-            // Grounding decision was verified against tv serve; no physical mobile device executed the tap.
+            // Grounding decision was verified against tv serve; no physical mobile device executed
+            // the tap, so post_action_delta_verified stays false and the domain cannot claim
+            // AllRequiredPassed without physical mobile verification.
+            let post_action_delta_verified = false;
+            let tests_ran = u32::from(grounding_ok);
+            let passed = grounding_ok && post_action_delta_verified;
             (
                 DomainTelemetryPayload::MobileControl {
                     view_hierarchy_format: "android-view-hierarchy-xml-v1".to_owned(),
                     grounding_accuracy: if grounding_ok { 1.0 } else { 0.0 },
-                    post_action_delta_verified: false,
+                    post_action_delta_verified,
                 },
                 2,
-                2,
-                grounding_ok,
+                tests_ran,
+                passed,
             )
         }
         JointDomainKind::AuthorizedSecurity => {
@@ -1029,6 +1034,9 @@ pub async fn run_and_write_live_joint_regression(
     config: &LiveJointRegressionConfig,
     handoff_path: Option<&Path>,
 ) -> Result<JointRegressionReport> {
+    if config.require_tv_manifest.is_some() && config.allow_demo_model {
+        bail!("--require-tv-manifest forbids allow_demo_model=true during formal evaluation");
+    }
     let loaded_manifest = match config.require_tv_manifest.as_deref() {
         Some(path) => Some(TvEvaluationManifest::from_path(path)?),
         None => None,
@@ -1196,8 +1204,9 @@ pub async fn run_and_write_live_joint_regression(
         || decision_latency_telemetry
             .as_ref()
             .is_some_and(|telemetry| telemetry.p95_within_loop1_target);
+    let effective_allow_demo = config.allow_demo_model && loaded_manifest.is_none();
     let j1_gate_ok = j1_receipt.formal_scoring_allowed
-        || (config.allow_demo_model && j1_receipt.model_discovery_ok && j1_receipt.decision_probe_ok != Some(false));
+        || (effective_allow_demo && j1_receipt.model_discovery_ok && j1_receipt.decision_probe_ok != Some(false));
     let all_domains_passed = j1_gate_ok && latency_gate_ok && !records.is_empty() && records.iter().all(|r| r.passed);
 
     let report = JointRegressionReport {

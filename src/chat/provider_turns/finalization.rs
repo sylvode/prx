@@ -1298,6 +1298,16 @@ async fn commit_completed_provider_turn(
         )
         .await;
         adopt_committed_turn(history, chat_dispatcher, &pending, None);
+        if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session()
+            && !eval.is_buffered_stdout_mode()
+            && let Err(err) = eval.record_turn_summary(None, "completed", Some(0), None)
+        {
+            tracing::error!(
+                error = %crate::agent::diagnostics::error_class(&err),
+                "strict prx.jsonl receipt persistence failed on empty turn"
+            );
+            return false;
+        }
         surface_turn_elapsed_message(
             chat_dispatcher,
             sessions_redraw_handle,
@@ -1368,6 +1378,18 @@ async fn commit_completed_provider_turn(
     adopt_committed_turn(history, chat_dispatcher, &pending, Some(&final_text));
     if let Err(e) = terminal.finalize_draft("user", &pending.draft_id, &final_text).await {
         tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "Redux driver: finalize_draft failed");
+    }
+    if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session()
+        && !eval.is_buffered_stdout_mode()
+    {
+        eval.note_terminal_visible_text(&final_text);
+        if let Err(err) = eval.record_turn_summary(Some(&final_text), "completed", Some(0), None) {
+            tracing::error!(
+                error = %crate::agent::diagnostics::error_class(&err),
+                "strict prx.jsonl receipt persistence failed"
+            );
+            return false;
+        }
     }
     if let Some(provider_outcome) = provider_outcome.as_ref() {
         let attempts_count = u8::try_from(provider_outcome.attempts.len()).unwrap_or(u8::MAX);
@@ -1711,6 +1733,11 @@ async fn finalize_per_turn_context(
             if plain_mode {
                 *plain_mode_turn_failed = true;
             }
+            if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session()
+                && !eval.is_buffered_stdout_mode()
+            {
+                let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err));
+            }
             surface_turn_elapsed_message(
                 chat_dispatcher,
                 sessions_redraw_handle,
@@ -1757,6 +1784,11 @@ async fn finalize_per_turn_context(
                 Some(pending.history_len_before_user_turn),
             )
             .await;
+            if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session()
+                && !eval.is_buffered_stdout_mode()
+            {
+                let _ = eval.record_turn_summary(None, "cancelled", Some(1), Some("redux driver cancelled"));
+            }
             publish_main_queue_status(chat_dispatcher, turn_scheduler);
             publish_provider_worker_status(chat_dispatcher, provider_turn_workers);
         }

@@ -18,7 +18,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -73,7 +73,7 @@ pub fn header_tv_request_id_from_headers(headers: &reqwest::header::HeaderMap) -
 }
 
 /// Identity headers emitted by Tensvode on `/v1/chat/completions`, `/v1/decisions`, and `/v1/models`
-/// (`CONTRACT-ALIGN.md §3.1`).
+/// (`CONTRACT-ALIGN.md §3.1`, aligned 1:1 with `PrxObservedHeadersV1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedTvHeaders {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,11 +95,17 @@ pub struct ObservedTvHeaders {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_generation: Option<String>,
+    pub model_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Captures a present-but-malformed `x-tv-model-generation` header so strict mode fails closed.
+    #[serde(skip)]
+    pub malformed_model_generation: Option<String>,
+    /// Captures a present-but-malformed `x-tv-profile-generation` header so strict mode fails closed.
+    #[serde(skip)]
+    pub malformed_profile_generation: Option<String>,
 }
 
 impl ObservedTvHeaders {
@@ -113,7 +119,16 @@ impl ObservedTvHeaders {
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
         };
-        let profile_generation = get_str("x-tv-profile-generation").and_then(|s| s.parse::<u64>().ok());
+        let (model_generation, malformed_model_generation) =
+            get_str("x-tv-model-generation").map_or((None, None), |raw| {
+                raw.parse::<u64>()
+                    .map_or_else(|_| (None, Some(raw)), |parsed| (Some(parsed), None))
+            });
+        let (profile_generation, malformed_profile_generation) =
+            get_str("x-tv-profile-generation").map_or((None, None), |raw| {
+                raw.parse::<u64>()
+                    .map_or_else(|_| (None, Some(raw)), |parsed| (Some(parsed), None))
+            });
         Self {
             request_id: get_str(HEADER_TV_REQUEST_ID),
             model_id: get_str("x-tv-model-id"),
@@ -124,9 +139,11 @@ impl ObservedTvHeaders {
             tokenizer_sha256: get_str("x-tv-tokenizer-sha256"),
             template_sha256: get_str("x-tv-template-sha256"),
             gate_sha256: get_str("x-tv-gate-sha256"),
-            model_generation: get_str("x-tv-model-generation"),
+            model_generation,
             profile_generation,
             device: get_str("x-tv-device"),
+            malformed_model_generation,
+            malformed_profile_generation,
         }
     }
 
@@ -144,6 +161,8 @@ impl ObservedTvHeaders {
             && self.model_generation.is_none()
             && self.profile_generation.is_none()
             && self.device.is_none()
+            && self.malformed_model_generation.is_none()
+            && self.malformed_profile_generation.is_none()
     }
 }
 
@@ -350,7 +369,24 @@ impl TvEvaluationManifest {
         if let Some(endpoint) = self.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let _ = resolve_tensvode_base_url_strict(None, None, None, Some(endpoint))?;
         }
+        if let Some(raw_gen) = self
+            .model_generation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && raw_gen.parse::<u64>().is_err()
+        {
+            bail!("manifest expected_model_generation '{raw_gen}' must be an unsigned integer");
+        }
         Ok(())
+    }
+
+    /// Parse `model_generation` as an unsigned integer when configured.
+    #[must_use]
+    pub fn expected_model_generation_u64(&self) -> Option<u64> {
+        self.model_generation
+            .as_deref()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
     }
 }
 
@@ -452,18 +488,16 @@ pub struct MonotonicClockRecord {
     pub turn_total_ms: Option<f64>,
 }
 
-/// Summary of one proposed or executed tool call recorded in `prx.jsonl` (`CONTRACT-ALIGN.md §4.4`).
+/// Summary of one proposed or executed tool call recorded in `prx.jsonl` (`CONTRACT-ALIGN.md §4.4`,
+/// aligned 1:1 with `PrxToolCallReceiptV1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptToolCallSummary {
     pub call_id: String,
     pub name: String,
     #[serde(alias = "canonical_args_sha256")]
     pub args_sha256: String,
-    #[serde(default)]
     pub executed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: String,
     pub follow_up_request_id: Option<String>,
 }
 
@@ -481,87 +515,63 @@ pub struct ReceiptToolResultSummary {
     pub backfill_request_id: Option<String>,
 }
 
-/// One JSONL record written to `--receipt-out <path>` (`prx.jsonl`, schema `tv.p3.prx-receipt/v1`).
+/// One JSONL record written to `--receipt-out <path>` (`prx.jsonl`, schema `tv.p3.prx-receipt/v1`,
+/// aligned 1:1 with `PrxTurnReceiptV1` — exactly one row per physical HTTP `request_id`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrxEvalReceiptLine {
     pub schema: String,
     pub record_kind: String,
     pub recorded_at_utc: String,
     pub run_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    pub session_id: String,
+    pub turn_id: String,
+    pub attempt_id: String,
+    pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_request_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub case_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arm: Option<String>,
+    pub case_id: String,
+    pub arm: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
+    pub endpoint: String,
     pub provider: String,
     pub model_id: String,
     pub requested_model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub messages_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub messages_count: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools_schema_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_count: Option<usize>,
+    pub stream: bool,
+    pub messages_sha256: String,
+    pub messages_count: usize,
+    pub tools_schema_sha256: String,
+    pub tool_count: usize,
     // Top-level monotonic nanosecond clocks aligned with `CONTRACT-ALIGN.md §4.4`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t_submit_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t_request_send_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_submit_ns: u64,
+    pub t_request_send_ns: u64,
     pub t_first_visible_text_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_first_tool_delta_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_tool_args_done_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_tool_exec_done_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_final_visible_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_ready_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_start_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_exit_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tool_calls: Vec<ReceiptToolCallSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_results: Vec<ReceiptToolResultSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_headers: Option<ObservedTvHeaders>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer_sha256: Option<String>,
+    #[serde(default)]
+    pub observed_headers: ObservedTvHeaders,
+    pub answer_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_answer_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visible_chars: Option<usize>,
-    pub retry_count: u32,
-    pub fallback_count: u32,
+    pub visible_chars: usize,
+    pub retry_count: u64,
+    pub fallback_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_identity: Option<ObservedTvIdentity>,
     pub clocks: MonotonicClockRecord,
     pub terminal_state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<u8>,
+    pub exit_code: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,20 +594,163 @@ pub struct ActiveAttemptContext {
     pub observed_identity: Option<ObservedTvIdentity>,
 }
 
+/// Track inline `<think>...</think>` state across streamed text chunks so hidden reasoning blocks
+/// never trigger visible-text TTFT or terminal visibility clocks.
+#[derive(Debug, Default)]
+pub(crate) struct InlineThinkVisibilityFilter {
+    in_think: bool,
+    carry: String,
+}
+
+impl InlineThinkVisibilityFilter {
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            in_think: false,
+            carry: String::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, delta: &str) -> String {
+        self.carry.push_str(delta);
+        let mut visible = String::new();
+        loop {
+            if self.in_think {
+                if let Some(end_idx) = self.carry.find("</think>") {
+                    self.carry.drain(..end_idx + "</think>".len());
+                    self.in_think = false;
+                } else {
+                    let keep = "</think>".len().saturating_sub(1);
+                    if self.carry.len() > keep {
+                        let cut = floor_char_boundary(&self.carry, self.carry.len() - keep);
+                        self.carry.drain(..cut);
+                    }
+                    break;
+                }
+            } else if let Some(start_idx) = self.carry.find("<think>") {
+                if let Some(prefix) = self.carry.get(..start_idx) {
+                    visible.push_str(prefix);
+                }
+                self.carry.drain(..start_idx + "<think>".len());
+                self.in_think = true;
+            } else {
+                let keep = partial_tag_suffix_len(&self.carry, "<think>");
+                let emit_len = self.carry.len().saturating_sub(keep);
+                if emit_len > 0 {
+                    if let Some(prefix) = self.carry.get(..emit_len) {
+                        visible.push_str(prefix);
+                    }
+                    self.carry.drain(..emit_len);
+                }
+                break;
+            }
+        }
+        visible
+    }
+
+    pub(crate) fn finish(&mut self) -> String {
+        if self.in_think {
+            self.carry.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.carry)
+        }
+    }
+}
+
+const fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn partial_tag_suffix_len(s: &str, tag: &str) -> usize {
+    let max_check = tag.len().saturating_sub(1).min(s.len());
+    for len in (1..=max_check).rev() {
+        let start = s.len() - len;
+        if s.is_char_boundary(start)
+            && let (Some(tail), Some(prefix)) = (s.get(start..), tag.get(..len))
+            && tail == prefix
+        {
+            return len;
+        }
+    }
+    0
+}
+
+fn strip_inline_think_blocks(text: &str) -> String {
+    let mut filter = InlineThinkVisibilityFilter::new();
+    let mut out = filter.feed(text);
+    out.push_str(&filter.finish());
+    out
+}
+
+/// RAII cancellation guard ensuring an in-flight streaming HTTP attempt always writes a
+/// `"cancelled"` receipt to `prx.jsonl` if its async task is dropped before recording completion.
+pub struct AttemptReceiptGuard {
+    eval: Option<Arc<StrictTvEvalSession>>,
+    attempt: Option<ActiveAttemptContext>,
+}
+
+impl AttemptReceiptGuard {
+    #[must_use]
+    pub const fn new(eval: Arc<StrictTvEvalSession>, attempt: ActiveAttemptContext) -> Self {
+        Self {
+            eval: Some(eval),
+            attempt: Some(attempt),
+        }
+    }
+
+    /// Disarm the guard once the attempt has been explicitly recorded (completed/error/cancelled).
+    pub fn disarm(&mut self) {
+        self.eval = None;
+        self.attempt = None;
+    }
+}
+
+impl Drop for AttemptReceiptGuard {
+    fn drop(&mut self) {
+        if let (Some(eval), Some(attempt)) = (self.eval.take(), self.attempt.take()) {
+            let mut clocks = MonotonicClockRecord::default();
+            clocks.response_end_mono_us = Some(eval.elapsed_us());
+            eval.record_request_attempt(
+                &attempt,
+                None,
+                None,
+                None,
+                &[],
+                "",
+                clocks,
+                "cancelled",
+                Some("stream_cancelled"),
+                Some("streaming attempt dropped or cancelled before completion"),
+            );
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SessionMutableState {
     session_id: Option<String>,
     turn_id: Option<String>,
     submit_mono_us: Option<u64>,
-    first_final_answer_mono_us: Option<u64>,
-    terminal_visible_mono_us: Option<u64>,
+    first_terminal_visible_mono_us: Option<u64>,
+    last_terminal_visible_mono_us: Option<u64>,
     last_request_id: Option<String>,
-    pinned_model_generation: Option<String>,
+    pinned_model_generation: Option<u64>,
     pinned_profile_generation: Option<u64>,
     seen_response_ids: HashSet<String>,
-    pending_tool_results: Vec<ReceiptToolResultSummary>,
-    retry_count: u32,
-    fallback_count: u32,
+    pending_turn_receipts: Vec<PrxEvalReceiptLine>,
+    flushed_request_ids: HashSet<String>,
+    turn_emitted_any_receipt: bool,
+    think_filter: InlineThinkVisibilityFilter,
+    receipt_write_error: Option<String>,
+    retry_count: u64,
+    fallback_count: u64,
     turn_had_tools: bool,
 }
 
@@ -612,8 +765,21 @@ pub struct StrictTvEvalSession {
     receipt_out: Option<PathBuf>,
     clock_origin: Instant,
     attempt_seq: AtomicU64,
+    buffered_stdout_mode: AtomicBool,
     state: Mutex<SessionMutableState>,
     write_lock: Mutex<()>,
+}
+
+impl Drop for StrictTvEvalSession {
+    fn drop(&mut self) {
+        let staged = {
+            let mut st = self.state.lock();
+            std::mem::take(&mut st.pending_turn_receipts)
+        };
+        for row in staged {
+            let _ = self.flush_unique_line(&row);
+        }
+    }
 }
 
 impl StrictTvEvalSession {
@@ -624,6 +790,7 @@ impl StrictTvEvalSession {
         model: &str,
         config_api_url: Option<&str>,
         reliability: &crate::config::ReliabilityConfig,
+        model_routes: &[crate::config::ModelRouteConfig],
     ) -> Result<Option<Arc<Self>>> {
         if !options.is_active() {
             return Ok(None);
@@ -641,6 +808,7 @@ impl StrictTvEvalSession {
                 std::env::var(TENSVODE_BASE_URL_FALLBACK_ENV).ok().as_deref(),
                 m,
                 reliability,
+                model_routes,
             )?;
             Some(endpoint)
         } else if is_tensvode_alias(&provider.trim().to_ascii_lowercase()) {
@@ -668,9 +836,21 @@ impl StrictTvEvalSession {
             receipt_out: options.receipt_out.clone(),
             clock_origin: Instant::now(),
             attempt_seq: AtomicU64::new(0),
+            buffered_stdout_mode: AtomicBool::new(false),
             state: Mutex::new(SessionMutableState::default()),
             write_lock: Mutex::new(()),
         })))
+    }
+
+    /// Mark whether stdout output is buffered until final flush (e.g. `prx chat -q`), preventing
+    /// premature terminal-visibility latching before stdout writes complete.
+    pub fn set_buffered_stdout_mode(&self, buffered: bool) {
+        self.buffered_stdout_mode.store(buffered, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn is_buffered_stdout_mode(&self) -> bool {
+        self.buffered_stdout_mode.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -705,36 +885,75 @@ impl StrictTvEvalSession {
         self.resolved_endpoint.as_deref()
     }
 
-    /// Record active session/turn metadata when a chat turn begins.
-    pub fn begin_turn(&self, session_id: Option<&str>, turn_id: &str) {
-        let now_us = self.elapsed_us();
-        let mut st = self.state.lock();
-        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
-            st.session_id = Some(sid.to_owned());
-        }
-        st.turn_id = Some(turn_id.to_owned());
-        st.submit_mono_us = Some(now_us);
-        st.first_final_answer_mono_us = None;
-        st.terminal_visible_mono_us = None;
-        st.pinned_model_generation = None;
-        st.pinned_profile_generation = None;
-        st.pending_tool_results.clear();
-        st.turn_had_tools = false;
+    fn canonical_chat_endpoint(&self) -> String {
+        self.resolved_endpoint
+            .as_deref()
+            .and_then(tensvode_chat_completions_url)
+            .map(|u| redact_endpoint_userinfo(&u).into_owned())
+            .or_else(|| {
+                self.resolved_endpoint
+                    .as_deref()
+                    .map(|u| redact_endpoint_userinfo(u).into_owned())
+            })
+            .unwrap_or_default()
     }
 
-    /// Record the first visible character rendered on the terminal / stdout presentation edge.
+    /// Record active session/turn metadata when a chat turn begins.
+    pub fn begin_turn(&self, session_id: Option<&str>, turn_id: &str) {
+        let leftover = {
+            let now_us = self.elapsed_us();
+            let mut st = self.state.lock();
+            let leftover = std::mem::take(&mut st.pending_turn_receipts);
+            if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+                st.session_id = Some(sid.to_owned());
+            }
+            st.turn_id = Some(turn_id.to_owned());
+            st.submit_mono_us = Some(now_us);
+            st.first_terminal_visible_mono_us = None;
+            st.last_terminal_visible_mono_us = None;
+            st.pinned_model_generation = None;
+            st.pinned_profile_generation = None;
+            st.think_filter = InlineThinkVisibilityFilter::new();
+            st.turn_emitted_any_receipt = false;
+            st.turn_had_tools = false;
+            leftover
+        };
+        for row in leftover {
+            let _ = self.flush_unique_line(&row);
+        }
+    }
+
+    /// Record a streamed text delta on the interactive presentation path after stripping `<think>`
+    /// reasoning tags, ANSI sequences, and whitespace. Skipped when buffered stdout (`-q`) is active.
+    pub fn note_stream_visible_delta(&self, raw_delta: &str) {
+        if self.is_buffered_stdout_mode() {
+            return;
+        }
+        let mut st = self.state.lock();
+        let visible = st.think_filter.feed(raw_delta);
+        if !has_visible_character(&visible) {
+            return;
+        }
+        let now_us = self.elapsed_us();
+        if st.first_terminal_visible_mono_us.is_none() {
+            st.first_terminal_visible_mono_us = Some(now_us);
+        }
+        // Always update last_terminal_visible_mono_us so t_final_visible_ns measures true completion, not TTFT.
+        st.last_terminal_visible_mono_us = Some(now_us);
+    }
+
+    /// Record terminal visible completion after stdout flush (`-q`) or PTY `finalize_draft`.
     pub fn note_terminal_visible_text(&self, text: &str) {
-        if !has_visible_character(text) {
+        let visible = strip_inline_think_blocks(text);
+        if !has_visible_character(&visible) {
             return;
         }
         let now_us = self.elapsed_us();
         let mut st = self.state.lock();
-        if st.terminal_visible_mono_us.is_none() {
-            st.terminal_visible_mono_us = Some(now_us);
+        if st.first_terminal_visible_mono_us.is_none() {
+            st.first_terminal_visible_mono_us = Some(now_us);
         }
-        if st.first_final_answer_mono_us.is_none() {
-            st.first_final_answer_mono_us = Some(now_us);
-        }
+        st.last_terminal_visible_mono_us = Some(now_us);
     }
 
     /// Increment retry counter for this session (only possible when retries are permitted).
@@ -765,6 +984,7 @@ impl StrictTvEvalSession {
             Some(list) if !list.is_empty() => (Some(hash_tool_specs(list)), list.len()),
             _ => (None, 0),
         };
+        let normalized_endpoint = redact_endpoint_userinfo(target_chat_url).into_owned();
 
         if let Some(manifest) = self.manifest.as_ref() {
             // 1. Verify final URL is the exact Tensvode /v1/chat/completions endpoint.
@@ -780,7 +1000,16 @@ impl StrictTvEvalSession {
                     redact_endpoint_userinfo(&expected_chat_url),
                     redact_endpoint_userinfo(target_chat_url)
                 );
-                self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                self.record_handshake_failure(
+                    &attempt_id,
+                    &request_id,
+                    stream,
+                    &messages_sha256,
+                    messages.len(),
+                    tools_schema_sha256.as_deref(),
+                    tool_count,
+                    &detail,
+                );
                 bail!("{detail}");
             }
             // 2. Verify model matches manifest.
@@ -789,13 +1018,31 @@ impl StrictTvEvalSession {
                     "strict Tensvode model mismatch: manifest requires '{}', request tried '{}'",
                     manifest.model_id, requested_model
                 );
-                self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                self.record_handshake_failure(
+                    &attempt_id,
+                    &request_id,
+                    stream,
+                    &messages_sha256,
+                    messages.len(),
+                    tools_schema_sha256.as_deref(),
+                    tool_count,
+                    &detail,
+                );
                 bail!("{detail}");
             }
             // 3. Validate strict tool-call / tool-result history correlation before backfill.
             if let Err(err) = validate_strict_tool_history(messages) {
                 let detail = format!("strict tool history correlation failed: {err}");
-                self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                self.record_handshake_failure(
+                    &attempt_id,
+                    &request_id,
+                    stream,
+                    &messages_sha256,
+                    messages.len(),
+                    tools_schema_sha256.as_deref(),
+                    tool_count,
+                    &detail,
+                );
                 bail!("{detail}");
             }
             // 4. Perform live identity handshake against /health, /v1/models, and profile status.
@@ -803,22 +1050,48 @@ impl StrictTvEvalSession {
                 Ok(obs) => obs,
                 Err(err) => {
                     let detail = err.to_string();
-                    self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                    self.record_handshake_failure(
+                        &attempt_id,
+                        &request_id,
+                        stream,
+                        &messages_sha256,
+                        messages.len(),
+                        tools_schema_sha256.as_deref(),
+                        tool_count,
+                        &detail,
+                    );
                     bail!("{detail}");
                 }
             };
+            let observed_model_gen_u64 = observed
+                .model_generation
+                .as_deref()
+                .and_then(|raw| raw.trim().parse::<u64>().ok());
             // 5. Enforce mid-turn generation pinning (no silent model/profile switch across tool backfill).
+            let now_us = self.elapsed_us();
             {
                 let mut st = self.state.lock();
-                if let Some(ref prev_gen) = st.pinned_model_generation
-                    && observed.model_generation.as_deref() != Some(prev_gen.as_str())
+                if st.submit_mono_us.is_none() {
+                    st.submit_mono_us = Some(now_us);
+                }
+                if let Some(prev_gen) = st.pinned_model_generation
+                    && observed_model_gen_u64 != Some(prev_gen)
                 {
                     let detail = format!(
-                        "strict Tensvode model_generation drifted mid-turn: pinned '{}', observed '{:?}'",
-                        prev_gen, observed.model_generation
+                        "strict Tensvode model_generation drifted mid-turn: pinned {prev_gen}, observed '{:?}'",
+                        observed.model_generation
                     );
                     drop(st);
-                    self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                    self.record_handshake_failure(
+                        &attempt_id,
+                        &request_id,
+                        stream,
+                        &messages_sha256,
+                        messages.len(),
+                        tools_schema_sha256.as_deref(),
+                        tool_count,
+                        &detail,
+                    );
                     bail!("{detail}");
                 }
                 if let Some(prev_prof) = st.pinned_profile_generation
@@ -829,19 +1102,39 @@ impl StrictTvEvalSession {
                         observed.profile_generation
                     );
                     drop(st);
-                    self.record_handshake_failure(&attempt_id, &request_id, stream, &detail);
+                    self.record_handshake_failure(
+                        &attempt_id,
+                        &request_id,
+                        stream,
+                        &messages_sha256,
+                        messages.len(),
+                        tools_schema_sha256.as_deref(),
+                        tool_count,
+                        &detail,
+                    );
                     bail!("{detail}");
                 }
                 if st.pinned_model_generation.is_none() {
-                    st.pinned_model_generation.clone_from(&observed.model_generation);
+                    st.pinned_model_generation = observed_model_gen_u64;
                 }
                 if st.pinned_profile_generation.is_none() {
                     st.pinned_profile_generation = observed.profile_generation;
                 }
-                // Bind any pending tool executions from the previous round to this backfill request_id.
-                for item in &mut st.pending_tool_results {
-                    if item.backfill_request_id.is_none() {
-                        item.backfill_request_id = Some(request_id.clone());
+                st.think_filter = InlineThinkVisibilityFilter::new();
+                // Link executed tool calls from preceding request rounds to this follow-up request_id.
+                for prev_row in &mut st.pending_turn_receipts {
+                    if prev_row.request_id == request_id {
+                        continue;
+                    }
+                    for tc in &mut prev_row.tool_calls {
+                        if tc.executed && tc.follow_up_request_id.is_none() {
+                            tc.follow_up_request_id = Some(request_id.clone());
+                        }
+                    }
+                    for tr in &mut prev_row.tool_results {
+                        if tr.backfill_request_id.is_none() {
+                            tr.backfill_request_id = Some(request_id.clone());
+                        }
                     }
                 }
                 st.last_request_id = Some(request_id.clone());
@@ -852,7 +1145,7 @@ impl StrictTvEvalSession {
                 attempt_id,
                 request_id,
                 stream,
-                endpoint: redact_endpoint_userinfo(target_chat_url).into_owned(),
+                endpoint: normalized_endpoint,
                 requested_model: requested_model.to_owned(),
                 messages_sha256,
                 messages_count: messages.len(),
@@ -864,11 +1157,26 @@ impl StrictTvEvalSession {
         }
 
         // Receipt-only mode (no manifest): still correlate tool backfills and track clocks.
+        let now_us = self.elapsed_us();
         {
             let mut st = self.state.lock();
-            for item in &mut st.pending_tool_results {
-                if item.backfill_request_id.is_none() {
-                    item.backfill_request_id = Some(request_id.clone());
+            if st.submit_mono_us.is_none() {
+                st.submit_mono_us = Some(now_us);
+            }
+            st.think_filter = InlineThinkVisibilityFilter::new();
+            for prev_row in &mut st.pending_turn_receipts {
+                if prev_row.request_id == request_id {
+                    continue;
+                }
+                for tc in &mut prev_row.tool_calls {
+                    if tc.executed && tc.follow_up_request_id.is_none() {
+                        tc.follow_up_request_id = Some(request_id.clone());
+                    }
+                }
+                for tr in &mut prev_row.tool_results {
+                    if tr.backfill_request_id.is_none() {
+                        tr.backfill_request_id = Some(request_id.clone());
+                    }
                 }
             }
             st.last_request_id = Some(request_id.clone());
@@ -878,7 +1186,7 @@ impl StrictTvEvalSession {
             attempt_id,
             request_id,
             stream,
-            endpoint: redact_endpoint_userinfo(target_chat_url).into_owned(),
+            endpoint: normalized_endpoint,
             requested_model: requested_model.to_owned(),
             messages_sha256,
             messages_count: messages.len(),
@@ -906,7 +1214,7 @@ impl StrictTvEvalSession {
             (
                 st.session_id.clone(),
                 st.turn_id.clone(),
-                st.pinned_model_generation.clone(),
+                st.pinned_model_generation,
                 st.pinned_profile_generation,
             )
         };
@@ -930,8 +1238,8 @@ impl StrictTvEvalSession {
             if let Some(arm) = manifest.arm.as_deref() {
                 builder = builder.header(HEADER_TV_BENCH_ARM, arm);
             }
-            if let Some(model_gen) = manifest.model_generation.as_deref().or(pinned_model_gen.as_deref()) {
-                builder = builder.header(HEADER_TV_EXPECTED_MODEL_GEN, model_gen);
+            if let Some(model_gen) = manifest.expected_model_generation_u64().or(pinned_model_gen) {
+                builder = builder.header(HEADER_TV_EXPECTED_MODEL_GEN, model_gen.to_string());
             }
             if let Some(pgen) = manifest.profile_generation.or(pinned_prof_gen) {
                 builder = builder.header(HEADER_TV_EXPECTED_PROFILE_GEN, pgen.to_string());
@@ -940,8 +1248,206 @@ impl StrictTvEvalSession {
         builder
     }
 
-    /// Verify response model, `x-tv-*` identity headers, request ID echo/uniqueness, and strict tool-call integrity.
-    pub fn verify_response_integrity(
+    /// Immediately verify HTTP response `x-tv-*` identity headers and `x-tv-request-id` echo
+    /// fail-closed before consuming any streamed body or executing tools (`CONTRACT-ALIGN.md §3.1`).
+    pub fn verify_response_headers(
+        &self,
+        attempt: &ActiveAttemptContext,
+        header_tv_request_id: Option<&str>,
+        observed_headers: Option<&ObservedTvHeaders>,
+    ) -> Result<()> {
+        let Some(manifest) = self.manifest.as_ref() else {
+            return Ok(());
+        };
+        let hdrs = observed_headers
+            .ok_or_else(|| anyhow::anyhow!("strict Tensvode response missing all x-tv-* identity headers"))?;
+        let mut hdr_failures = Vec::new();
+
+        // 1. x-tv-request-id echo is mandatory and must match our sent request_id verbatim.
+        let echoed_req_id = header_tv_request_id
+            .or(hdrs.request_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match echoed_req_id {
+            None => {
+                if manifest.require_response_request_id {
+                    hdr_failures.push(format!(
+                        "x-tv-request-id_missing: expected exact echo '{}'",
+                        attempt.request_id
+                    ));
+                }
+            }
+            Some(echoed) if echoed != attempt.request_id => {
+                hdr_failures.push(format!(
+                    "x-tv-request-id_mismatch: sent '{}', server echoed '{echoed}'",
+                    attempt.request_id
+                ));
+            }
+            Some(_) => {}
+        }
+
+        // 2. x-tv-model-id is mandatory and must match manifest.model_id (and never be demo/tier0).
+        match hdrs.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => hdr_failures.push(format!("x-tv-model-id_missing: expected '{}'", manifest.model_id)),
+            Some(hm) if is_demo_or_tier0_identity(hm, None, None) => {
+                hdr_failures.push(format!("x-tv-model-id reported demo/tier0 model '{hm}'"));
+            }
+            Some(hm) if hm != manifest.model_id.trim() => {
+                hdr_failures.push(format!(
+                    "x-tv-model-id_mismatch: expected '{}', observed '{hm}'",
+                    manifest.model_id
+                ));
+            }
+            Some(_) => {}
+        }
+
+        // 3. Every identity digest/role/device pinned in manifest or observed at handshake must be present & match.
+        let handshake = attempt.observed_identity.as_ref();
+        let expected_role = manifest
+            .role
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.role.as_deref()));
+        let expected_file = manifest
+            .file_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.file_sha256.as_deref()));
+        let expected_graph = manifest
+            .graph_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.graph_sha256.as_deref()));
+        let expected_plan = manifest
+            .plan_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.plan_sha256.as_deref()));
+        let expected_tok = manifest
+            .tokenizer_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.tokenizer_sha256.as_deref()));
+        let expected_tpl = manifest
+            .template_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.template_sha256.as_deref()));
+        let expected_gate = manifest
+            .gate_sha256
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.gate_sha256.as_deref()));
+        let expected_device = manifest
+            .device
+            .as_deref()
+            .or_else(|| handshake.and_then(|o| o.device.as_deref()));
+
+        check_token(
+            "x-tv-model-role",
+            expected_role,
+            hdrs.model_role.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-file-sha256",
+            expected_file,
+            hdrs.file_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-graph-sha256",
+            expected_graph,
+            hdrs.graph_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-plan-sha256",
+            expected_plan,
+            hdrs.plan_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-tokenizer-sha256",
+            expected_tok,
+            hdrs.tokenizer_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-template-sha256",
+            expected_tpl,
+            hdrs.template_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_sha(
+            "x-tv-gate-sha256",
+            expected_gate,
+            hdrs.gate_sha256.as_deref(),
+            &mut hdr_failures,
+        );
+        check_token(
+            "x-tv-device",
+            expected_device,
+            hdrs.device.as_deref(),
+            &mut hdr_failures,
+        );
+
+        if !manifest.allowed_devices.is_empty() {
+            match hdrs.device.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => hdr_failures.push(format!(
+                    "x-tv-device_missing: must be one of {:?}",
+                    manifest.allowed_devices
+                )),
+                Some(dev) if !manifest.allowed_devices.iter().any(|d| d.eq_ignore_ascii_case(dev)) => {
+                    hdr_failures.push(format!(
+                        "x-tv-device '{dev}' is not in manifest allowed_devices {:?}",
+                        manifest.allowed_devices
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+
+        // 4. Reject malformed or missing/drifted generation headers.
+        if let Some(ref bad_mgen) = hdrs.malformed_model_generation {
+            hdr_failures.push(format!("x-tv-model-generation_malformed: '{bad_mgen}'"));
+        }
+        if let Some(ref bad_pgen) = hdrs.malformed_profile_generation {
+            hdr_failures.push(format!("x-tv-profile-generation_malformed: '{bad_pgen}'"));
+        }
+        let (pinned_mgen, pinned_pgen) = {
+            let st = self.state.lock();
+            (st.pinned_model_generation, st.pinned_profile_generation)
+        };
+        let expected_mgen = manifest.expected_model_generation_u64().or(pinned_mgen);
+        if let Some(exp_mgen) = expected_mgen {
+            match hdrs.model_generation {
+                None => hdr_failures.push(format!("x-tv-model-generation_missing: expected {exp_mgen}")),
+                Some(obs_mgen) if obs_mgen != exp_mgen => {
+                    hdr_failures.push(format!(
+                        "x-tv-model-generation_mismatch: expected {exp_mgen}, observed {obs_mgen}"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let expected_pgen = manifest.profile_generation.or(pinned_pgen);
+        if let Some(exp_pgen) = expected_pgen {
+            match hdrs.profile_generation {
+                None => hdr_failures.push(format!("x-tv-profile-generation_missing: expected {exp_pgen}")),
+                Some(obs_pgen) if obs_pgen != exp_pgen => {
+                    hdr_failures.push(format!(
+                        "x-tv-profile-generation_mismatch: expected {exp_pgen}, observed {obs_pgen}"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+
+        if !hdr_failures.is_empty() {
+            bail!(
+                "strict Tensvode response header verification failed: {}",
+                hdr_failures.join("; ")
+            );
+        }
+        Ok(())
+    }
+
+    /// Verify response body model, response-ID replay uniqueness, and strict tool calls.
+    pub fn verify_response_body_and_tools(
         &self,
         attempt: &ActiveAttemptContext,
         response_model: Option<&str>,
@@ -965,127 +1471,6 @@ impl StrictTvEvalSession {
                 );
             }
         }
-        if let Some(hdrs) = observed_headers {
-            let mut hdr_failures = Vec::new();
-            if let Some(ref hm) = hdrs.model_id {
-                if is_demo_or_tier0_identity(hm, None, None) {
-                    hdr_failures.push(format!("x-tv-model-id reported demo/tier0 model '{hm}'"));
-                } else if hm != manifest.model_id.trim() {
-                    hdr_failures.push(format!(
-                        "x-tv-model-id mismatch: expected '{}', observed '{hm}'",
-                        manifest.model_id
-                    ));
-                }
-            }
-            if hdrs.model_role.is_some() {
-                check_token(
-                    "x-tv-model-role",
-                    manifest.role.as_deref(),
-                    hdrs.model_role.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.file_sha256.is_some() {
-                check_sha(
-                    "x-tv-file-sha256",
-                    manifest.file_sha256.as_deref(),
-                    hdrs.file_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.graph_sha256.is_some() {
-                check_sha(
-                    "x-tv-graph-sha256",
-                    manifest.graph_sha256.as_deref(),
-                    hdrs.graph_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.plan_sha256.is_some() {
-                check_sha(
-                    "x-tv-plan-sha256",
-                    manifest.plan_sha256.as_deref(),
-                    hdrs.plan_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.tokenizer_sha256.is_some() {
-                check_sha(
-                    "x-tv-tokenizer-sha256",
-                    manifest.tokenizer_sha256.as_deref(),
-                    hdrs.tokenizer_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.template_sha256.is_some() {
-                check_sha(
-                    "x-tv-template-sha256",
-                    manifest.template_sha256.as_deref(),
-                    hdrs.template_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.gate_sha256.is_some() {
-                check_sha(
-                    "x-tv-gate-sha256",
-                    manifest.gate_sha256.as_deref(),
-                    hdrs.gate_sha256.as_deref(),
-                    &mut hdr_failures,
-                );
-            }
-            if hdrs.device.is_some() {
-                check_token(
-                    "x-tv-device",
-                    manifest.device.as_deref(),
-                    hdrs.device.as_deref(),
-                    &mut hdr_failures,
-                );
-                if !manifest.allowed_devices.is_empty()
-                    && let Some(ref dev) = hdrs.device
-                    && !manifest.allowed_devices.iter().any(|d| d.eq_ignore_ascii_case(dev))
-                {
-                    hdr_failures.push(format!(
-                        "x-tv-device '{dev}' is not in manifest allowed_devices {:?}",
-                        manifest.allowed_devices
-                    ));
-                }
-            }
-            if let Some(ref h_gen) = hdrs.model_generation {
-                check_token(
-                    "x-tv-model-generation",
-                    manifest.model_generation.as_deref(),
-                    Some(h_gen.as_str()),
-                    &mut hdr_failures,
-                );
-                let pinned = self.state.lock().pinned_model_generation.clone();
-                if let Some(ref p) = pinned
-                    && p != h_gen
-                {
-                    hdr_failures.push(format!("x-tv-model-generation drifted from pinned '{p}' to '{h_gen}'"));
-                }
-            }
-            if let Some(h_pgen) = hdrs.profile_generation {
-                if let Some(exp_pgen) = manifest.profile_generation
-                    && exp_pgen != h_pgen
-                {
-                    hdr_failures.push(format!(
-                        "x-tv-profile-generation mismatch: expected {exp_pgen}, observed {h_pgen}"
-                    ));
-                }
-                let pinned = self.state.lock().pinned_profile_generation;
-                if let Some(p) = pinned
-                    && p != h_pgen
-                {
-                    hdr_failures.push(format!("x-tv-profile-generation drifted from pinned {p} to {h_pgen}"));
-                }
-            }
-            if !hdr_failures.is_empty() {
-                bail!(
-                    "strict Tensvode response header verification failed: {}",
-                    hdr_failures.join("; ")
-                );
-            }
-        }
         let echoed_req_id = header_tv_request_id
             .or_else(|| observed_headers.and_then(|h| h.request_id.as_deref()))
             .map(str::trim)
@@ -1099,17 +1484,18 @@ impl StrictTvEvalSession {
             );
         }
         let body_or_header_id = response_id.map(str::trim).filter(|s| !s.is_empty());
-        if manifest.require_response_request_id && echoed_req_id.is_none() && body_or_header_id.is_none() {
-            bail!("strict Tensvode response missing request/response identifier");
+        if manifest.require_response_request_id && echoed_req_id.is_none() {
+            bail!(
+                "strict Tensvode response missing mandatory x-tv-request-id echo for '{}'",
+                attempt.request_id
+            );
         }
-        // Track both server-generated response_id and echoed header ID independently so a replayed
-        // JSON response `id` is caught even when the server faithfully echoes PRX's fresh `x-tv-request-id`.
         {
             let mut st = self.state.lock();
-            if let Some(resp_id) = body_or_header_id {
-                if !st.seen_response_ids.insert(resp_id.to_owned()) {
-                    bail!("strict Tensvode detected replayed response identifier '{resp_id}'");
-                }
+            if let Some(resp_id) = body_or_header_id
+                && !st.seen_response_ids.insert(resp_id.to_owned())
+            {
+                bail!("strict Tensvode detected replayed response identifier '{resp_id}'");
             }
             if let Some(echoed) = echoed_req_id
                 && body_or_header_id != Some(echoed)
@@ -1124,7 +1510,29 @@ impl StrictTvEvalSession {
         Ok(())
     }
 
-    /// Record a completed or failed provider HTTP attempt to `prx.jsonl`.
+    /// Verify response model, `x-tv-*` identity headers, request ID echo/uniqueness, and strict tool-call integrity.
+    pub fn verify_response_integrity(
+        &self,
+        attempt: &ActiveAttemptContext,
+        response_model: Option<&str>,
+        header_tv_request_id: Option<&str>,
+        response_id: Option<&str>,
+        observed_headers: Option<&ObservedTvHeaders>,
+        tool_calls: &[ToolCall],
+    ) -> Result<()> {
+        self.verify_response_headers(attempt, header_tv_request_id, observed_headers)?;
+        self.verify_response_body_and_tools(
+            attempt,
+            response_model,
+            header_tv_request_id,
+            response_id,
+            observed_headers,
+            tool_calls,
+        )
+    }
+
+    /// Stage a completed HTTP attempt (to be enriched with tool executions, follow-up request IDs,
+    /// and final visible clocks on turn completion) or immediately flush a non-completed attempt.
     #[allow(clippy::too_many_arguments)]
     pub fn record_request_attempt(
         &self,
@@ -1140,6 +1548,7 @@ impl StrictTvEvalSession {
         error_detail: Option<&str>,
     ) {
         let now_us = self.elapsed_us();
+        let now_ns = self.elapsed_ns();
         clocks.request_send_mono_us = Some(attempt.request_send_mono_us);
         if clocks.response_end_mono_us.is_none() {
             clocks.response_end_mono_us = Some(now_us);
@@ -1162,24 +1571,22 @@ impl StrictTvEvalSession {
 
         let (session_id, turn_id, submit_mono_us, retry_count, fallback_count) = {
             let mut st = self.state.lock();
+            if st.flushed_request_ids.contains(&attempt.request_id) {
+                return;
+            }
             if !tool_calls.is_empty() {
                 st.turn_had_tools = true;
             }
-            if clocks.first_visible_text_mono_us.is_some()
-                && tool_calls.is_empty()
-                && st.first_final_answer_mono_us.is_none()
-            {
-                st.first_final_answer_mono_us = clocks.first_visible_text_mono_us;
-            }
+            let submit_us = *st.submit_mono_us.get_or_insert(attempt.request_send_mono_us);
             (
-                st.session_id.clone(),
-                st.turn_id.clone(),
-                st.submit_mono_us,
+                st.session_id.clone().unwrap_or_else(|| self.run_id.clone()),
+                st.turn_id.clone().unwrap_or_else(|| "turn-1".to_owned()),
+                submit_us.min(attempt.request_send_mono_us),
                 st.retry_count,
                 st.fallback_count,
             )
         };
-        clocks.submit_mono_us = submit_mono_us;
+        clocks.submit_mono_us = Some(submit_mono_us);
 
         let call_summaries: Vec<ReceiptToolCallSummary> = tool_calls
             .iter()
@@ -1188,14 +1595,30 @@ impl StrictTvEvalSession {
                 name: tc.name.clone(),
                 args_sha256: canonical_json_sha256(&tc.arguments),
                 executed: false,
-                result_sha256: None,
+                result_sha256: String::new(),
                 follow_up_request_id: None,
             })
             .collect();
 
         let visible_chars = visible_text.chars().count();
-        let ans_sha = (visible_chars > 0).then(|| sha256_hex(visible_text.as_bytes()));
+        let ans_sha = sha256_hex(visible_text.as_bytes());
         let us_to_ns = |v: Option<u64>| v.map(|u| u.saturating_mul(1_000));
+        let t_submit_ns = submit_mono_us.saturating_mul(1_000);
+        let t_request_send_ns = attempt.request_send_mono_us.saturating_mul(1_000).max(t_submit_ns);
+        let t_final_visible_ns = if visible_chars > 0 && terminal_state == "completed" {
+            Some(
+                clocks
+                    .response_end_mono_us
+                    .unwrap_or(now_us)
+                    .saturating_mul(1_000)
+                    .max(t_submit_ns),
+            )
+        } else {
+            None
+        };
+        let exit_code = if terminal_state == "completed" { 0 } else { 1 };
+        let tools_schema_sha256 = attempt.tools_schema_sha256.clone().unwrap_or_else(|| sha256_hex(b"[]"));
+
         let line = PrxEvalReceiptLine {
             schema: PRX_EVAL_RECEIPT_SCHEMA_V1.to_owned(),
             record_kind: "request".to_owned(),
@@ -1203,268 +1626,315 @@ impl StrictTvEvalSession {
             run_id: self.run_id.clone(),
             session_id,
             turn_id,
-            attempt_id: Some(attempt.attempt_id.clone()),
-            request_id: Some(attempt.request_id.clone()),
+            attempt_id: attempt.attempt_id.clone(),
+            request_id: attempt.request_id.clone(),
             server_request_id: server_request_id.map(ToOwned::to_owned),
-            case_id: self.case_id.clone(),
-            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()),
+            case_id: self.case_id.clone().unwrap_or_default(),
+            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()).unwrap_or_default(),
             manifest_sha256: self.manifest.as_ref().map(|m| m.manifest_sha256.clone()),
-            endpoint: Some(attempt.endpoint.clone()),
+            endpoint: attempt.endpoint.clone(),
             provider: self.provider.clone(),
             model_id: attempt.requested_model.clone(),
             requested_model: attempt.requested_model.clone(),
             observed_model: observed_model.map(ToOwned::to_owned),
-            stream: Some(attempt.stream),
-            messages_sha256: Some(attempt.messages_sha256.clone()),
-            messages_count: Some(attempt.messages_count),
-            tools_schema_sha256: attempt.tools_schema_sha256.clone(),
-            tool_count: Some(attempt.tool_count),
-            t_submit_ns: us_to_ns(submit_mono_us),
-            t_request_send_ns: us_to_ns(clocks.request_send_mono_us),
+            stream: attempt.stream,
+            messages_sha256: attempt.messages_sha256.clone(),
+            messages_count: attempt.messages_count,
+            tools_schema_sha256,
+            tool_count: attempt.tool_count,
+            t_submit_ns,
+            t_request_send_ns,
             t_first_visible_text_ns: us_to_ns(clocks.first_visible_text_mono_us),
             t_first_tool_delta_ns: us_to_ns(clocks.first_tool_delta_mono_us),
             t_tool_args_done_ns: us_to_ns(clocks.tool_args_complete_mono_us),
             t_tool_exec_done_ns: us_to_ns(clocks.tool_exec_end_mono_us),
-            t_final_visible_ns: us_to_ns(clocks.first_final_answer_mono_us),
-            t_ready_ns: us_to_ns(clocks.response_end_mono_us),
+            t_final_visible_ns,
+            t_ready_ns: Some(clocks.response_end_mono_us.map_or(now_ns, |u| u.saturating_mul(1_000))),
             process_start_ns: Some(0),
             process_exit_ns: None,
             tool_calls: call_summaries,
             tool_results: Vec::new(),
-            observed_headers: observed_headers.filter(|h| !h.is_empty()),
+            observed_headers: observed_headers.unwrap_or_default(),
             answer_sha256: ans_sha.clone(),
-            final_answer_sha256: ans_sha,
-            visible_chars: Some(visible_chars),
+            final_answer_sha256: (visible_chars > 0).then_some(ans_sha),
+            visible_chars,
             retry_count,
             fallback_count,
             observed_identity: attempt.observed_identity.clone(),
             clocks,
             terminal_state: terminal_state.to_owned(),
-            exit_code: None,
+            exit_code,
             error_class: error_class.map(ToOwned::to_owned),
             error_detail: error_detail.map(ToOwned::to_owned),
         };
-        self.write_receipt_line(&line);
-    }
 
-    /// Record executed tool calls for the current round and stage them for backfill request correlation.
-    pub fn record_tool_round(&self, started_mono_us: u64, ended_mono_us: u64, results: Vec<ReceiptToolResultSummary>) {
-        let (session_id, turn_id, request_id, submit_mono_us, retry_count, fallback_count) = {
+        if terminal_state == "completed" {
             let mut st = self.state.lock();
-            st.turn_had_tools = true;
-            st.pending_tool_results.extend(results.iter().cloned());
-            (
-                st.session_id.clone(),
-                st.turn_id.clone(),
-                st.last_request_id.clone(),
-                st.submit_mono_us,
-                st.retry_count,
-                st.fallback_count,
-            )
-        };
-        let clocks = MonotonicClockRecord {
-            submit_mono_us,
-            tool_exec_start_mono_us: Some(started_mono_us),
-            tool_exec_end_mono_us: Some(ended_mono_us),
-            ..MonotonicClockRecord::default()
-        };
-        let us_to_ns = |v: Option<u64>| v.map(|u| u.saturating_mul(1_000));
-        let tool_calls: Vec<ReceiptToolCallSummary> = results
-            .iter()
-            .map(|r| ReceiptToolCallSummary {
-                call_id: r.call_id.clone(),
-                name: r.name.clone(),
-                args_sha256: r.canonical_args_sha256.clone(),
-                executed: r.executed,
-                result_sha256: Some(r.result_sha256.clone()),
-                follow_up_request_id: r.backfill_request_id.clone(),
-            })
-            .collect();
-        let line = PrxEvalReceiptLine {
-            schema: PRX_EVAL_RECEIPT_SCHEMA_V1.to_owned(),
-            record_kind: "tool_execution".to_owned(),
-            recorded_at_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-            run_id: self.run_id.clone(),
-            session_id,
-            turn_id,
-            attempt_id: None,
-            request_id,
-            server_request_id: None,
-            case_id: self.case_id.clone(),
-            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()),
-            manifest_sha256: self.manifest.as_ref().map(|m| m.manifest_sha256.clone()),
-            endpoint: self
-                .resolved_endpoint
-                .as_deref()
-                .map(|u| redact_endpoint_userinfo(u).into_owned()),
-            provider: self.provider.clone(),
-            model_id: self.requested_model.clone(),
-            requested_model: self.requested_model.clone(),
-            observed_model: None,
-            stream: None,
-            messages_sha256: None,
-            messages_count: None,
-            tools_schema_sha256: None,
-            tool_count: None,
-            t_submit_ns: us_to_ns(submit_mono_us),
-            t_request_send_ns: None,
-            t_first_visible_text_ns: None,
-            t_first_tool_delta_ns: None,
-            t_tool_args_done_ns: None,
-            t_tool_exec_done_ns: Some(ended_mono_us.saturating_mul(1_000)),
-            t_final_visible_ns: None,
-            t_ready_ns: None,
-            process_start_ns: Some(0),
-            process_exit_ns: None,
-            tool_calls,
-            tool_results: results,
-            observed_headers: None,
-            answer_sha256: None,
-            final_answer_sha256: None,
-            visible_chars: None,
-            retry_count,
-            fallback_count,
-            observed_identity: None,
-            clocks,
-            terminal_state: "tool_executed".to_owned(),
-            exit_code: None,
-            error_class: None,
-            error_detail: None,
-        };
-        self.write_receipt_line(&line);
+            if !st.flushed_request_ids.contains(&line.request_id) {
+                if let Some(existing) = st
+                    .pending_turn_receipts
+                    .iter_mut()
+                    .find(|r| r.request_id == line.request_id)
+                {
+                    *existing = line;
+                } else {
+                    st.pending_turn_receipts.push(line);
+                }
+            }
+        } else {
+            // Immediately flush any earlier staged rows and this failed/cancelled attempt so
+            // cancelled/aborted streams (e.g. C09) never leave orphan tv.jsonl records.
+            let prior = {
+                let mut st = self.state.lock();
+                st.turn_emitted_any_receipt = true;
+                std::mem::take(&mut st.pending_turn_receipts)
+            };
+            for prev in prior {
+                let _ = self.flush_unique_line(&prev);
+            }
+            let _ = self.flush_unique_line(&line);
+        }
     }
 
-    /// Record the terminal turn summary (including stdout/PTY visible timestamp and process exit code).
+    /// Correlate executed tool calls directly onto the originating staged request receipt
+    /// (preserving 1-row-per-`request_id` uniqueness in `prx.jsonl`).
+    pub fn record_tool_round(&self, started_mono_us: u64, ended_mono_us: u64, results: Vec<ReceiptToolResultSummary>) {
+        let ended_ns = ended_mono_us.saturating_mul(1_000);
+        let mut st = self.state.lock();
+        st.turn_had_tools = true;
+        for result in results {
+            let mut attached = false;
+            for staged in st.pending_turn_receipts.iter_mut().rev() {
+                if let Some(tc) = staged.tool_calls.iter_mut().find(|tc| tc.call_id == result.call_id) {
+                    tc.executed = result.executed;
+                    tc.result_sha256.clone_from(&result.result_sha256);
+                    staged.t_tool_exec_done_ns = Some(ended_ns);
+                    staged.clocks.tool_exec_start_mono_us = Some(started_mono_us);
+                    staged.clocks.tool_exec_end_mono_us = Some(ended_mono_us);
+                    staged.tool_results.push(result.clone());
+                    attached = true;
+                    break;
+                }
+            }
+            if !attached && let Some(last) = st.pending_turn_receipts.last_mut() {
+                last.tool_calls.push(ReceiptToolCallSummary {
+                    call_id: result.call_id.clone(),
+                    name: result.name.clone(),
+                    args_sha256: result.canonical_args_sha256.clone(),
+                    executed: result.executed,
+                    result_sha256: result.result_sha256.clone(),
+                    follow_up_request_id: result.backfill_request_id.clone(),
+                });
+                last.t_tool_exec_done_ns = Some(ended_ns);
+                last.clocks.tool_exec_start_mono_us = Some(started_mono_us);
+                last.clocks.tool_exec_end_mono_us = Some(ended_mono_us);
+                last.tool_results.push(result);
+            }
+        }
+    }
+
+    /// Finalize and durably flush all staged request receipts for the current turn, populating
+    /// true end-of-turn visible clocks, exit codes, and answer digests (exactly 1 row per `request_id`).
     pub fn record_turn_summary(
         &self,
         final_answer: Option<&str>,
         terminal_state: &str,
         exit_code: Option<u8>,
         error_detail: Option<&str>,
-    ) {
+    ) -> Result<()> {
         let now_us = self.elapsed_us();
         let now_ns = self.elapsed_ns();
+        let resolved_exit_code = exit_code.map_or(if terminal_state == "completed" { 0 } else { 1 }, i32::from);
+
         let (
             session_id,
             turn_id,
-            request_id,
             submit_mono_us,
-            first_final_answer_mono_us,
-            terminal_visible_mono_us,
-            tool_results,
+            first_terminal_visible_mono_us,
+            last_terminal_visible_mono_us,
+            mut staged,
+            emitted_any,
             retry_count,
             fallback_count,
         ) = {
             let mut st = self.state.lock();
+            let staged = std::mem::take(&mut st.pending_turn_receipts);
+            let emitted_any = st.turn_emitted_any_receipt;
+            st.turn_emitted_any_receipt = true;
             (
-                st.session_id.clone(),
-                st.turn_id.clone(),
-                st.last_request_id.clone(),
-                st.submit_mono_us,
-                st.first_final_answer_mono_us,
-                st.terminal_visible_mono_us,
-                std::mem::take(&mut st.pending_tool_results),
+                st.session_id.clone().unwrap_or_else(|| self.run_id.clone()),
+                st.turn_id.clone().unwrap_or_else(|| "turn-1".to_owned()),
+                st.submit_mono_us.unwrap_or(now_us),
+                st.first_terminal_visible_mono_us,
+                st.last_terminal_visible_mono_us,
+                staged,
+                emitted_any,
                 st.retry_count,
                 st.fallback_count,
             )
         };
-        let end_ref = terminal_visible_mono_us.unwrap_or(now_us);
-        let turn_total_ms = submit_mono_us.map(|start| {
+
+        let end_ref_us = last_terminal_visible_mono_us.unwrap_or(now_us).max(submit_mono_us);
+        let end_ref_ns = end_ref_us.saturating_mul(1_000);
+        let final_answer_clean = final_answer.map(strip_inline_think_blocks);
+        let final_answer_sha = final_answer.map(|s| sha256_hex(s.as_bytes()));
+        let staged_len = staged.len();
+
+        let mut first_io_err: Option<anyhow::Error> = None;
+        for (idx, row) in staged.iter_mut().enumerate() {
+            let is_last = idx + 1 == staged_len;
+            let row_final_ns = end_ref_ns
+                .max(row.t_submit_ns)
+                .max(row.t_first_visible_text_ns.unwrap_or(0));
+            row.t_final_visible_ns = Some(row_final_ns);
+            row.t_ready_ns = Some(now_ns.max(row_final_ns));
+            row.process_exit_ns = exit_code.map(|_| now_ns.max(row_final_ns));
+            row.clocks.first_final_answer_mono_us = first_terminal_visible_mono_us;
+            row.clocks.terminal_visible_mono_us = Some(end_ref_us);
+            row.clocks.process_exit_mono_us = exit_code.map(|_| now_us);
             #[allow(clippy::cast_precision_loss)]
             {
-                (end_ref.saturating_sub(start) as f64) / 1000.0
+                let submit_us = row.t_submit_ns / 1_000;
+                row.clocks.turn_total_ms = Some((end_ref_us.saturating_sub(submit_us) as f64) / 1000.0);
             }
-        });
-        let clocks = MonotonicClockRecord {
-            process_start_mono_us: Some(0),
-            submit_mono_us,
-            first_final_answer_mono_us,
-            terminal_visible_mono_us,
-            process_exit_mono_us: exit_code.map(|_| now_us),
-            turn_total_ms,
-            ..MonotonicClockRecord::default()
-        };
-        let visible_chars = final_answer.map(|s| s.chars().count());
-        let final_answer_sha256 = final_answer.map(|s| sha256_hex(s.as_bytes()));
-        let us_to_ns = |v: Option<u64>| v.map(|u| u.saturating_mul(1_000));
-        let tool_calls: Vec<ReceiptToolCallSummary> = tool_results
-            .iter()
-            .map(|r| ReceiptToolCallSummary {
-                call_id: r.call_id.clone(),
-                name: r.name.clone(),
-                args_sha256: r.canonical_args_sha256.clone(),
-                executed: r.executed,
-                result_sha256: Some(r.result_sha256.clone()),
-                follow_up_request_id: r.backfill_request_id.clone(),
-            })
-            .collect();
-        let line = PrxEvalReceiptLine {
-            schema: PRX_EVAL_RECEIPT_SCHEMA_V1.to_owned(),
-            record_kind: "turn_summary".to_owned(),
-            recorded_at_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-            run_id: self.run_id.clone(),
-            session_id,
-            turn_id,
-            attempt_id: None,
-            request_id,
-            server_request_id: None,
-            case_id: self.case_id.clone(),
-            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()),
-            manifest_sha256: self.manifest.as_ref().map(|m| m.manifest_sha256.clone()),
-            endpoint: self
-                .resolved_endpoint
-                .as_deref()
-                .map(|u| redact_endpoint_userinfo(u).into_owned()),
-            provider: self.provider.clone(),
-            model_id: self.requested_model.clone(),
-            requested_model: self.requested_model.clone(),
-            observed_model: None,
-            stream: None,
-            messages_sha256: None,
-            messages_count: None,
-            tools_schema_sha256: None,
-            tool_count: None,
-            t_submit_ns: us_to_ns(submit_mono_us),
-            t_request_send_ns: None,
-            t_first_visible_text_ns: us_to_ns(first_final_answer_mono_us),
-            t_first_tool_delta_ns: None,
-            t_tool_args_done_ns: None,
-            t_tool_exec_done_ns: None,
-            t_final_visible_ns: us_to_ns(terminal_visible_mono_us),
-            t_ready_ns: Some(now_ns),
-            process_start_ns: Some(0),
-            process_exit_ns: exit_code.map(|_| now_ns),
-            tool_calls,
-            tool_results,
-            observed_headers: None,
-            answer_sha256: final_answer_sha256.clone(),
-            final_answer_sha256,
-            visible_chars,
-            retry_count,
-            fallback_count,
-            observed_identity: None,
-            clocks,
-            terminal_state: terminal_state.to_owned(),
-            exit_code,
-            error_class: error_detail.map(|_| "turn_error".to_owned()),
-            error_detail: error_detail.map(ToOwned::to_owned),
-        };
-        self.write_receipt_line(&line);
+            row.exit_code = resolved_exit_code;
+            row.retry_count = retry_count;
+            row.fallback_count = fallback_count;
+            if is_last {
+                if let Some(ref ans_sha) = final_answer_sha
+                    && row.tool_calls.is_empty()
+                {
+                    row.answer_sha256.clone_from(ans_sha);
+                    row.final_answer_sha256 = Some(ans_sha.clone());
+                    if let Some(ref clean) = final_answer_clean {
+                        row.visible_chars = clean.chars().count();
+                    }
+                }
+                if terminal_state != "completed" {
+                    row.terminal_state = terminal_state.to_owned();
+                    if let Some(detail) = error_detail {
+                        row.error_class.get_or_insert_with(|| "turn_error".to_owned());
+                        row.error_detail = Some(detail.to_owned());
+                    }
+                }
+            }
+            if let Err(err) = self.flush_unique_line(row)
+                && first_io_err.is_none()
+            {
+                first_io_err = Some(err);
+            }
+        }
+
+        // Only synthesize a standalone failure/summary row when no HTTP request row was ever emitted for this turn.
+        if staged_len == 0 && !emitted_any {
+            let synthetic_req_id = uuid::Uuid::new_v4().to_string();
+            let seq = self.attempt_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+            let submit_ns = submit_mono_us.saturating_mul(1_000);
+            let send_ns = now_ns.max(submit_ns);
+            let ans_sha = final_answer_sha.unwrap_or_else(|| sha256_hex(b""));
+            let line = PrxEvalReceiptLine {
+                schema: PRX_EVAL_RECEIPT_SCHEMA_V1.to_owned(),
+                record_kind: "turn_error".to_owned(),
+                recorded_at_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                run_id: self.run_id.clone(),
+                session_id,
+                turn_id,
+                attempt_id: format!("attempt-{seq}"),
+                request_id: synthetic_req_id,
+                server_request_id: None,
+                case_id: self.case_id.clone().unwrap_or_default(),
+                arm: self.manifest.as_ref().and_then(|m| m.arm.clone()).unwrap_or_default(),
+                manifest_sha256: self.manifest.as_ref().map(|m| m.manifest_sha256.clone()),
+                endpoint: self.canonical_chat_endpoint(),
+                provider: self.provider.clone(),
+                model_id: self.requested_model.clone(),
+                requested_model: self.requested_model.clone(),
+                observed_model: None,
+                stream: false,
+                messages_sha256: sha256_hex(b"[]"),
+                messages_count: 0,
+                tools_schema_sha256: sha256_hex(b"[]"),
+                tool_count: 0,
+                t_submit_ns: submit_ns,
+                t_request_send_ns: send_ns,
+                t_first_visible_text_ns: first_terminal_visible_mono_us.map(|u| u.saturating_mul(1_000)),
+                t_first_tool_delta_ns: None,
+                t_tool_args_done_ns: None,
+                t_tool_exec_done_ns: None,
+                t_final_visible_ns: if terminal_state == "completed" {
+                    Some(end_ref_ns.max(submit_ns))
+                } else {
+                    None
+                },
+                t_ready_ns: Some(send_ns),
+                process_start_ns: Some(0),
+                process_exit_ns: exit_code.map(|_| send_ns),
+                tool_calls: Vec::new(),
+                tool_results: Vec::new(),
+                observed_headers: ObservedTvHeaders::default(),
+                answer_sha256: ans_sha.clone(),
+                final_answer_sha256: final_answer.map(|_| ans_sha),
+                visible_chars: final_answer.map_or(0, |s| s.chars().count()),
+                retry_count,
+                fallback_count,
+                observed_identity: None,
+                clocks: MonotonicClockRecord {
+                    process_start_mono_us: Some(0),
+                    submit_mono_us: Some(submit_mono_us),
+                    first_final_answer_mono_us: first_terminal_visible_mono_us,
+                    terminal_visible_mono_us: last_terminal_visible_mono_us,
+                    process_exit_mono_us: exit_code.map(|_| now_us),
+                    ..MonotonicClockRecord::default()
+                },
+                terminal_state: terminal_state.to_owned(),
+                exit_code: resolved_exit_code,
+                error_class: error_detail.map(|_| "turn_error".to_owned()),
+                error_detail: error_detail.map(ToOwned::to_owned),
+            };
+            if let Err(err) = self.flush_unique_line(&line)
+                && first_io_err.is_none()
+            {
+                first_io_err = Some(err);
+            }
+        }
+
+        if let Some(err) = first_io_err {
+            return Err(err);
+        }
+        let latched = self.state.lock().receipt_write_error.take();
+        if let Some(err_msg) = latched {
+            bail!("strict prx.jsonl receipt persistence failed: {err_msg}");
+        }
+        Ok(())
     }
 
-    fn record_handshake_failure(&self, attempt_id: &str, request_id: &str, stream: bool, detail: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn record_handshake_failure(
+        &self,
+        attempt_id: &str,
+        request_id: &str,
+        stream: bool,
+        messages_sha256: &str,
+        messages_count: usize,
+        tools_schema_sha256: Option<&str>,
+        tool_count: usize,
+        detail: &str,
+    ) {
         let now_us = self.elapsed_us();
         let now_ns = self.elapsed_ns();
         let (session_id, turn_id, submit_mono_us, retry_count, fallback_count) = {
-            let st = self.state.lock();
+            let mut st = self.state.lock();
+            st.turn_emitted_any_receipt = true;
+            let submit_us = *st.submit_mono_us.get_or_insert(now_us);
             (
-                st.session_id.clone(),
-                st.turn_id.clone(),
-                st.submit_mono_us,
+                st.session_id.clone().unwrap_or_else(|| self.run_id.clone()),
+                st.turn_id.clone().unwrap_or_else(|| "turn-1".to_owned()),
+                submit_us.min(now_us),
                 st.retry_count,
                 st.fallback_count,
             )
         };
+        let submit_ns = submit_mono_us.saturating_mul(1_000);
         let line = PrxEvalReceiptLine {
             schema: PRX_EVAL_RECEIPT_SCHEMA_V1.to_owned(),
             record_kind: "handshake_failure".to_owned(),
@@ -1472,83 +1942,94 @@ impl StrictTvEvalSession {
             run_id: self.run_id.clone(),
             session_id,
             turn_id,
-            attempt_id: Some(attempt_id.to_owned()),
-            request_id: Some(request_id.to_owned()),
+            attempt_id: attempt_id.to_owned(),
+            request_id: request_id.to_owned(),
             server_request_id: None,
-            case_id: self.case_id.clone(),
-            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()),
+            case_id: self.case_id.clone().unwrap_or_default(),
+            arm: self.manifest.as_ref().and_then(|m| m.arm.clone()).unwrap_or_default(),
             manifest_sha256: self.manifest.as_ref().map(|m| m.manifest_sha256.clone()),
-            endpoint: self
-                .resolved_endpoint
-                .as_deref()
-                .map(|u| redact_endpoint_userinfo(u).into_owned()),
+            endpoint: self.canonical_chat_endpoint(),
             provider: self.provider.clone(),
             model_id: self.requested_model.clone(),
             requested_model: self.requested_model.clone(),
             observed_model: None,
-            stream: Some(stream),
-            messages_sha256: None,
-            messages_count: None,
-            tools_schema_sha256: None,
-            tool_count: None,
-            t_submit_ns: submit_mono_us.map(|u| u.saturating_mul(1_000)),
-            t_request_send_ns: None,
+            stream,
+            messages_sha256: messages_sha256.to_owned(),
+            messages_count,
+            tools_schema_sha256: tools_schema_sha256.map_or_else(|| sha256_hex(b"[]"), ToOwned::to_owned),
+            tool_count,
+            t_submit_ns: submit_ns,
+            t_request_send_ns: now_ns.max(submit_ns),
             t_first_visible_text_ns: None,
             t_first_tool_delta_ns: None,
             t_tool_args_done_ns: None,
             t_tool_exec_done_ns: None,
             t_final_visible_ns: None,
-            t_ready_ns: Some(now_ns),
+            t_ready_ns: Some(now_ns.max(submit_ns)),
             process_start_ns: Some(0),
             process_exit_ns: None,
             tool_calls: Vec::new(),
             tool_results: Vec::new(),
-            observed_headers: None,
-            answer_sha256: None,
+            observed_headers: ObservedTvHeaders::default(),
+            answer_sha256: sha256_hex(b""),
             final_answer_sha256: None,
-            visible_chars: None,
+            visible_chars: 0,
             retry_count,
             fallback_count,
             observed_identity: None,
             clocks: MonotonicClockRecord {
-                submit_mono_us,
+                submit_mono_us: Some(submit_mono_us),
                 response_end_mono_us: Some(now_us),
                 ..MonotonicClockRecord::default()
             },
             terminal_state: "protocol_error".to_owned(),
-            exit_code: None,
+            exit_code: 1,
             error_class: Some("tv_manifest_verification_failed".to_owned()),
             error_detail: Some(detail.to_owned()),
         };
-        self.write_receipt_line(&line);
+        let _ = self.flush_unique_line(&line);
     }
 
-    fn write_receipt_line(&self, line: &PrxEvalReceiptLine) {
+    fn flush_unique_line(&self, line: &PrxEvalReceiptLine) -> Result<()> {
+        {
+            let mut st = self.state.lock();
+            if !st.flushed_request_ids.insert(line.request_id.clone()) {
+                return Ok(());
+            }
+            st.turn_emitted_any_receipt = true;
+        }
+        let result = self.write_receipt_line(line);
+        if let Err(ref err) = result {
+            let mut st = self.state.lock();
+            if st.receipt_write_error.is_none() {
+                st.receipt_write_error = Some(err.to_string());
+            }
+            tracing::warn!(error = %err, "failed writing prx.jsonl receipt line");
+        }
+        result
+    }
+
+    fn write_receipt_line(&self, line: &PrxEvalReceiptLine) -> Result<()> {
         let Some(path) = self.receipt_out.as_deref() else {
-            return;
+            return Ok(());
         };
         let _guard = self.write_lock.lock();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
-            && let Err(err) = fs::create_dir_all(parent)
         {
-            tracing::warn!(error = %err, "failed creating receipt parent directory");
-            return;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed creating receipt parent directory {}", parent.display()))?;
         }
-        let Ok(encoded) = serde_json::to_string(line) else {
-            tracing::warn!("failed encoding prx.jsonl receipt line");
-            return;
-        };
-        match OpenOptions::new().create(true).append(true).open(path) {
-            Ok(mut file) => {
-                if let Err(err) = writeln!(file, "{encoded}").and_then(|()| file.sync_data()) {
-                    tracing::warn!(error = %err, "failed flushing prx.jsonl receipt line");
-                }
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "failed opening receipt output file");
-            }
-        }
+        let encoded = serde_json::to_string(line).context("failed encoding prx.jsonl receipt line")?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("failed opening receipt output file {}", path.display()))?;
+        writeln!(file, "{encoded}")
+            .and_then(|()| file.sync_data())
+            .with_context(|| format!("failed flushing prx.jsonl receipt line to {}", path.display()))?;
+        Ok(())
     }
 }
 
@@ -1575,6 +2056,7 @@ pub fn current_tv_eval_session() -> Option<Arc<StrictTvEvalSession>> {
 }
 
 /// Validate strict Tensvode routing constraints before opening a chat session.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_strict_tensvode_route(
     provider: &str,
     model: &str,
@@ -1583,6 +2065,7 @@ pub fn validate_strict_tensvode_route(
     tv_env: Option<&str>,
     manifest: &TvEvaluationManifest,
     reliability: &crate::config::ReliabilityConfig,
+    model_routes: &[crate::config::ModelRouteConfig],
 ) -> Result<String> {
     let provider_lc = provider.trim().to_ascii_lowercase();
     if !is_tensvode_alias(&provider_lc) {
@@ -1615,6 +2098,12 @@ pub fn validate_strict_tensvode_route(
         .is_some_and(|list| !list.is_empty())
     {
         bail!("strict --require-tv-manifest forbids model_fallbacks for '{model}'");
+    }
+    if !model_routes.is_empty() {
+        bail!(
+            "strict --require-tv-manifest forbids configured model_routes ({} route(s)); remove [[model_routes]] from evaluation config",
+            model_routes.len()
+        );
     }
 
     let resolved = resolve_tensvode_base_url_strict(config_api_url, prx_env, tv_env, manifest.endpoint.as_deref())?;
@@ -2057,14 +2546,23 @@ pub fn validate_strict_tool_calls(calls: &[ToolCall]) -> Result<()> {
     Ok(())
 }
 
-/// Validate 1-to-1 correlation between `assistant.tool_calls` and `role=tool` messages
-/// before sending tool backfill back to Tensvode. Out-of-order multi-tool results are
-/// accepted and matched by exact `tool_call_id`; missing, duplicate, or unknown IDs fail closed.
+/// Validate 1-to-1 correlation and complete batch closure between `assistant.tool_calls` and
+/// `role=tool` messages before sending tool backfill back to Tensvode. Out-of-order multi-tool
+/// results within a batch are accepted and matched by exact `tool_call_id`; missing, partial,
+/// duplicate, or unknown IDs fail closed.
 pub fn validate_strict_tool_history(messages: &[ChatMessage]) -> Result<()> {
     let mut open_call_ids: BTreeSet<String> = BTreeSet::new();
     let mut returned_call_ids: BTreeSet<String> = BTreeSet::new();
+    let mut pending_batch_ids: BTreeSet<String> = BTreeSet::new();
 
     for (idx, msg) in messages.iter().enumerate() {
+        if msg.role != "tool" && !pending_batch_ids.is_empty() {
+            let missing: Vec<&str> = pending_batch_ids.iter().map(String::as_str).collect();
+            bail!(
+                "strict tool history rejected messages[{idx}] (role={}): preceding assistant tool batch is missing role=tool results for {missing:?}",
+                msg.role
+            );
+        }
         if msg.role == "assistant"
             && let Ok(doc) = serde_json::from_str::<Value>(&msg.content)
             && let Some(raw_calls) = doc.get("tool_calls").and_then(Value::as_array)
@@ -2082,6 +2580,7 @@ pub fn validate_strict_tool_history(messages: &[ChatMessage]) -> Result<()> {
                 if !open_call_ids.insert(id.to_owned()) {
                     bail!("strict tool history rejected duplicate assistant tool_call_id '{id}'");
                 }
+                pending_batch_ids.insert(id.to_owned());
             }
         } else if msg.role == "tool" {
             let doc: Value = serde_json::from_str(&msg.content).map_err(|err| {
@@ -2101,7 +2600,12 @@ pub fn validate_strict_tool_history(messages: &[ChatMessage]) -> Result<()> {
             if !returned_call_ids.insert(id.to_owned()) {
                 bail!("strict tool history rejected duplicate role=tool backfill for tool_call_id '{id}'");
             }
+            pending_batch_ids.remove(id);
         }
+    }
+    if !pending_batch_ids.is_empty() {
+        let missing: Vec<&str> = pending_batch_ids.iter().map(String::as_str).collect();
+        bail!("strict tool history rejected incomplete tool backfill: missing role=tool results for {missing:?}");
     }
     Ok(())
 }

@@ -132,10 +132,11 @@ impl TvTuneOperation {
 }
 
 /// Distinguishes offline control-plane validation from permitted live hardware execution.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TvTuneExecutionMode {
     /// Offline schema/contract validation (`--offline`); NEVER counts as GPU or real-hardware execution.
+    #[default]
     ValidatedOnly,
     /// Authorized live run on a leased device group (without `--offline`, gated by a validated permit).
     #[serde(rename = "bounded_live_submit", alias = "live_executed")]
@@ -290,10 +291,12 @@ pub struct TvTuneEventV1 {
     pub detail: String,
 }
 
-/// Versioned control-plane tuning event (`tv.tune.prx_event.v2`).
+/// Versioned control-plane tuning event (`tv.tune.prx_event.v2`), wire-compatible 1:1 with
+/// Tensvode `PrxTuneEventV1`.
 ///
-/// Explicitly separates `validated_only` vs `bounded_live_submit` submission modes and carries
-/// `is_gpu_execution_receipt = false` so control-plane events are never confused with GPU receipts.
+/// Explicitly separates `validated_only` vs `bounded_live_submit` submission modes and enforces
+/// `is_control_plane_only = true` / `is_gpu_execution_receipt = false` so control-plane events
+/// are never confused with GPU execution receipts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTunePrxEventV2 {
@@ -301,12 +304,15 @@ pub struct TvTunePrxEventV2 {
     pub event_seq: u64,
     pub experiment_id: String,
     pub operation: TvTuneOperation,
+    #[serde(default)]
     pub execution_mode: TvTuneExecutionMode,
     pub candidate_id: Option<String>,
     pub candidate_digest: Option<String>,
     pub checkpoint_persisted: bool,
     pub status: String,
     pub detail: String,
+    #[serde(default = "default_true")]
+    pub is_control_plane_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permit_id: Option<String>,
     #[serde(default)]
@@ -314,6 +320,26 @@ pub struct TvTunePrxEventV2 {
 }
 
 impl TvTunePrxEventV2 {
+    /// Convert a legacy `tv.tune.event.v1` event into a normalized read-only `tv.tune.prx_event.v2` event.
+    #[must_use]
+    pub fn from_legacy_v1(ev: TvTuneEventV1) -> Self {
+        Self {
+            schema: TV_TUNE_PRX_EVENT_SCHEMA_V2.to_owned(),
+            event_seq: ev.event_seq,
+            experiment_id: ev.experiment_id,
+            operation: ev.operation,
+            execution_mode: TvTuneExecutionMode::ValidatedOnly,
+            candidate_id: ev.candidate_id,
+            candidate_digest: ev.candidate_digest,
+            checkpoint_persisted: ev.checkpoint_persisted,
+            status: ev.status,
+            detail: ev.detail,
+            is_control_plane_only: true,
+            permit_id: None,
+            is_gpu_execution_receipt: false,
+        }
+    }
+
     /// Fail closed if a control-plane event claims an invalid schema or falsely marks itself as a GPU receipt.
     pub fn validate(&self) -> Result<(), TvTuneError> {
         if self.schema != TV_TUNE_PRX_EVENT_SCHEMA_V2 {
@@ -324,15 +350,22 @@ impl TvTunePrxEventV2 {
                 ),
             });
         }
+        if !self.is_control_plane_only {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: "tv.tune.prx_event.v2 control-plane events must set is_control_plane_only=true".to_owned(),
+            });
+        }
         if self.is_gpu_execution_receipt {
             return Err(TvTuneError::ArtifactCorrupted {
                 detail: "tv.tune.prx_event.v2 control-plane events must never claim is_gpu_execution_receipt=true"
                     .to_owned(),
             });
         }
-        if self.execution_mode == TvTuneExecutionMode::LiveExecuted && self.permit_id.is_none() {
+        if let Some(ref pid) = self.permit_id
+            && pid.trim().is_empty()
+        {
             return Err(TvTuneError::ArtifactCorrupted {
-                detail: "live_executed tv.tune.prx_event.v2 requires permit_id".to_owned(),
+                detail: "tv.tune.prx_event.v2 permit_id must not be empty when present".to_owned(),
             });
         }
         Ok(())
@@ -414,14 +447,15 @@ pub struct TvCandidateProposal {
     pub context_tokens: Option<u64>,
 }
 
-/// Durable session checkpoint mirroring Tensvode `PrxTuneSessionContract` 1:1 on the wire.
+/// Durable session checkpoint mirroring Tensvode `PrxTuneSessionContract` 1:1 on the wire
+/// (persisting `tv.tune.prx_event.v2` events and supporting read-only migration of legacy `v1`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTuneSessionCheckpoint {
     pub experiment_id: String,
     pub max_proposals: usize,
     pub seen_candidate_digests: BTreeSet<String>,
-    pub events: Vec<TvTuneEventV1>,
+    pub events: Vec<TvTunePrxEventV2>,
     pub checkpoint_count: u64,
     pub cancelled: bool,
 }
@@ -463,14 +497,7 @@ impl TvTuneSessionCheckpoint {
         }
         let mut expected_seq = 1u64;
         for ev in &self.events {
-            if ev.schema != TV_TUNE_EVENT_SCHEMA_V1 {
-                return Err(TvTuneError::ArtifactCorrupted {
-                    detail: format!(
-                        "unexpected event schema `{}` (expected `{TV_TUNE_EVENT_SCHEMA_V1}`)",
-                        ev.schema
-                    ),
-                });
-            }
+            ev.validate()?;
             if ev.experiment_id != self.experiment_id {
                 return Err(TvTuneError::ArtifactCorrupted {
                     detail: format!(
@@ -510,12 +537,36 @@ impl TvTuneSessionCheckpoint {
         })
     }
 
-    /// Strictly deserialize and validate checkpoint JSON (rejecting duplicate keys and unknown fields).
+    /// Strictly deserialize and validate checkpoint JSON (supporting both `tv.tune.prx_event.v2`
+    /// and read-only migration of legacy `tv.tune.event.v1`, while rejecting duplicate keys and
+    /// unknown fields).
     pub fn from_checkpoint_json(raw: &str) -> Result<Self, TvTuneError> {
         verify_no_duplicate_json_keys(raw).map_err(|e| TvTuneError::ArtifactCorrupted {
             detail: format!("duplicate JSON keys in checkpoint: {e}"),
         })?;
-        let ckpt: Self = serde_json::from_str(raw).map_err(|e| TvTuneError::ArtifactCorrupted {
+        let mut doc: Value = serde_json::from_str(raw).map_err(|e| TvTuneError::ArtifactCorrupted {
+            detail: format!("corrupted PRX tune session checkpoint: {e}"),
+        })?;
+        let obj = doc.as_object_mut().ok_or_else(|| TvTuneError::ArtifactCorrupted {
+            detail: "checkpoint root must be a JSON object".to_owned(),
+        })?;
+        if let Some(raw_events) = obj.get_mut("events").and_then(Value::as_array_mut) {
+            let mut normalized = Vec::with_capacity(raw_events.len());
+            for item in raw_events.iter() {
+                let encoded = serde_json::to_string(item).map_err(|e| TvTuneError::ArtifactCorrupted {
+                    detail: format!("failed re-encoding checkpoint event: {e}"),
+                })?;
+                let v2 = match parse_tv_tune_event_versioned(&encoded)? {
+                    TvTuneEventVersioned::V2(ev) => ev,
+                    TvTuneEventVersioned::V1(ev) => TvTunePrxEventV2::from_legacy_v1(ev),
+                };
+                normalized.push(serde_json::to_value(v2).map_err(|e| TvTuneError::ArtifactCorrupted {
+                    detail: format!("failed encoding normalized v2 checkpoint event: {e}"),
+                })?);
+            }
+            *raw_events = normalized;
+        }
+        let ckpt: Self = serde_json::from_value(doc).map_err(|e| TvTuneError::ArtifactCorrupted {
             detail: format!("corrupted PRX tune session checkpoint: {e}"),
         })?;
         ckpt.validate()?;
@@ -609,21 +660,39 @@ pub struct TvTuneExportRequest {
     pub redact: bool,
 }
 
-/// Request for `tune.probe_1m` (`tv bench tune probe-1m --run <dir> --json`, read-only 1M baseline check).
+fn default_cpu_backend() -> String {
+    "cpu".to_owned()
+}
+
+/// Request for `tune.probe_1m` (`tv bench tune probe-1m --backend <cpu|metal|cuda|rocm> [--device <ordinal>] [--vram-budget-mb <u64>] [--kv-bytes-per-token <u64>] --json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTuneProbe1mRequest {
-    pub run_dir: String,
+    #[serde(default = "default_cpu_backend")]
+    pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_budget_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_bytes_per_token: Option<u64>,
     #[serde(default = "default_baseline_context")]
     pub context_tokens: u64,
 }
 
-/// Request for `tune.transfer` (`tv bench tune transfer --run <dir> --pair <base,candidate> --json`, read-only).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Request for `tune.transfer` (`tv bench tune transfer --input <json> [--top-k <usize>] [--budget <usize>] [--quality-target <f64>] [--seed <u64>] --json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTuneTransferRequest {
-    pub run_dir: String,
-    pub pair: String,
+    pub input_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_target: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 }
 
 /// Structured command specification passed from the PRX adapter to a [`TvTuneExecutor`].
@@ -689,7 +758,8 @@ pub struct TvTuneProbe1mReceipt {
     pub schema: String,
     pub operation: TvTuneOperation,
     pub experiment_id: String,
-    pub run_dir: String,
+    pub backend: String,
+    pub device_ordinal: usize,
     pub baseline_context_tokens: u64,
     pub tv_payload: Value,
 }
@@ -700,8 +770,7 @@ pub struct TvTuneTransferReceipt {
     pub schema: String,
     pub operation: TvTuneOperation,
     pub experiment_id: String,
-    pub run_dir: String,
-    pub pair: String,
+    pub input_path: String,
     pub tv_payload: Value,
 }
 
@@ -981,9 +1050,10 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         let mut next_ckpt = self.checkpoint.clone();
         next_ckpt.seen_candidate_digests.insert(prop.candidate_digest.clone());
         next_ckpt.checkpoint_count = next_ckpt.checkpoint_count.saturating_add(1);
+        let event_seq = (next_ckpt.events.len() as u64).saturating_add(1);
         let ev = TvTuneEventV1 {
             schema: TV_TUNE_EVENT_SCHEMA_V1.to_owned(),
-            event_seq: (next_ckpt.events.len() as u64).saturating_add(1),
+            event_seq,
             experiment_id: next_ckpt.experiment_id.clone(),
             operation: TvTuneOperation::Propose,
             candidate_id: Some(prop.candidate_id.clone()),
@@ -992,9 +1062,11 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             status: "accepted".to_owned(),
             detail: "bounded proposal checkpointed".to_owned(),
         };
-        next_ckpt.events.push(ev.clone());
+        let v2_ev = TvTunePrxEventV2::from_legacy_v1(ev.clone());
+        v2_ev.validate()?;
+        next_ckpt.events.push(v2_ev.clone());
 
-        self.commit_staged_transition(next_ckpt, &ev)?;
+        self.commit_staged_transition(next_ckpt, &v2_ev)?;
         Ok(ev)
     }
 
@@ -1127,13 +1199,14 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             checkpoint_persisted: true,
             status: status_label.to_owned(),
             detail,
+            is_control_plane_only: true,
             permit_id,
             is_gpu_execution_receipt: false,
         };
         v2_event.validate()?;
-        next_ckpt.events.push(ev.clone());
+        next_ckpt.events.push(v2_event.clone());
 
-        self.commit_staged_transition(next_ckpt, &ev)?;
+        self.commit_staged_transition(next_ckpt, &v2_event)?;
         Ok(TvTuneSubmitReceipt {
             schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
             event: ev,
@@ -1191,9 +1264,10 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         let mut next_ckpt = self.checkpoint.clone();
         next_ckpt.cancelled = true;
         next_ckpt.checkpoint_count = next_ckpt.checkpoint_count.saturating_add(1);
+        let event_seq = (next_ckpt.events.len() as u64).saturating_add(1);
         let ev = TvTuneEventV1 {
             schema: TV_TUNE_EVENT_SCHEMA_V1.to_owned(),
-            event_seq: (next_ckpt.events.len() as u64).saturating_add(1),
+            event_seq,
             experiment_id: next_ckpt.experiment_id.clone(),
             operation: TvTuneOperation::Cancel,
             candidate_id: None,
@@ -1202,9 +1276,11 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             status: "cancelled".to_owned(),
             detail: trimmed.to_owned(),
         };
-        next_ckpt.events.push(ev.clone());
+        let v2_ev = TvTunePrxEventV2::from_legacy_v1(ev.clone());
+        v2_ev.validate()?;
+        next_ckpt.events.push(v2_ev.clone());
 
-        self.commit_staged_transition(next_ckpt, &ev)?;
+        self.commit_staged_transition(next_ckpt, &v2_ev)?;
         Ok(ev)
     }
 
@@ -1292,7 +1368,7 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         })
     }
 
-    /// `tune.probe_1m` (read-only): `tv bench tune probe-1m --run <dir> --json`.
+    /// `tune.probe_1m` (read-only): `tv bench tune probe-1m --backend <cpu|metal|cuda|rocm> [--device <ordinal>] [--vram-budget-mb <u64>] [--kv-bytes-per-token <u64>] --json`.
     pub async fn probe_1m(&self, req: &TvTuneProbe1mRequest) -> Result<TvTuneProbe1mReceipt, TvTuneError> {
         self.policy.validate()?;
         if req.context_tokens < self.policy.min_context_tokens {
@@ -1301,17 +1377,46 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
                 required: self.policy.min_context_tokens,
             });
         }
-        validate_safe_cli_value("run_dir", &req.run_dir)?;
+        let backend = req.backend.trim().to_ascii_lowercase();
+        if !matches!(backend.as_str(), "cpu" | "metal" | "cuda" | "rocm") {
+            return Err(TvTuneError::UnsafeArgument {
+                field: "backend".to_owned(),
+                detail: format!("unsupported probe-1m backend `{backend}`; expected cpu, metal, cuda, or rocm"),
+            });
+        }
+        if req.vram_budget_mb == Some(0) {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "probe-1m vram_budget_mb must be >= 1 when specified".to_owned(),
+            });
+        }
+        if req.kv_bytes_per_token == Some(0) {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "probe-1m kv_bytes_per_token must be >= 1 when specified".to_owned(),
+            });
+        }
+        let mut argv = vec![
+            "bench".to_owned(),
+            "tune".to_owned(),
+            "probe-1m".to_owned(),
+            "--backend".to_owned(),
+            backend.clone(),
+        ];
+        if let Some(dev) = req.device {
+            argv.push("--device".to_owned());
+            argv.push(dev.to_string());
+        }
+        if let Some(mb) = req.vram_budget_mb {
+            argv.push("--vram-budget-mb".to_owned());
+            argv.push(mb.to_string());
+        }
+        if let Some(bpt) = req.kv_bytes_per_token {
+            argv.push("--kv-bytes-per-token".to_owned());
+            argv.push(bpt.to_string());
+        }
+        argv.push("--json".to_owned());
         let spec = TvTuneCommandSpec {
             operation: TvTuneOperation::Probe1m,
-            argv: vec![
-                "bench".to_owned(),
-                "tune".to_owned(),
-                "probe-1m".to_owned(),
-                "--run".to_owned(),
-                req.run_dir.clone(),
-                "--json".to_owned(),
-            ],
+            argv,
             timeout_secs: self.default_timeout_secs,
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
@@ -1320,29 +1425,61 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
             operation: TvTuneOperation::Probe1m,
             experiment_id: self.checkpoint.experiment_id.clone(),
-            run_dir: req.run_dir.clone(),
+            backend,
+            device_ordinal: req.device.unwrap_or(0),
             baseline_context_tokens,
             tv_payload,
         })
     }
 
-    /// `tune.transfer` (read-only): `tv bench tune transfer --run <dir> --pair <base,candidate> --json`.
+    /// `tune.transfer` (read-only): `tv bench tune transfer --input <json> [--top-k <usize>] [--budget <usize>] [--quality-target <f64>] [--seed <u64>] --json`.
     pub async fn transfer(&self, req: &TvTuneTransferRequest) -> Result<TvTuneTransferReceipt, TvTuneError> {
         self.policy.validate()?;
-        validate_safe_cli_value("run_dir", &req.run_dir)?;
-        validate_compare_pair(&req.pair)?;
+        validate_safe_cli_value("input_path", &req.input_path)?;
+        if req.top_k == Some(0) {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "transfer top_k must be >= 1 when specified".to_owned(),
+            });
+        }
+        if req.budget == Some(0) {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "transfer budget must be >= 1 when specified".to_owned(),
+            });
+        }
+        if let Some(qt) = req.quality_target
+            && (!qt.is_finite() || qt <= 0.0)
+        {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "transfer quality_target must be finite and > 0.0".to_owned(),
+            });
+        }
+        let mut argv = vec![
+            "bench".to_owned(),
+            "tune".to_owned(),
+            "transfer".to_owned(),
+            "--input".to_owned(),
+            req.input_path.clone(),
+        ];
+        if let Some(top_k) = req.top_k {
+            argv.push("--top-k".to_owned());
+            argv.push(top_k.to_string());
+        }
+        if let Some(budget) = req.budget {
+            argv.push("--budget".to_owned());
+            argv.push(budget.to_string());
+        }
+        if let Some(qt) = req.quality_target {
+            argv.push("--quality-target".to_owned());
+            argv.push(qt.to_string());
+        }
+        if let Some(seed) = req.seed {
+            argv.push("--seed".to_owned());
+            argv.push(seed.to_string());
+        }
+        argv.push("--json".to_owned());
         let spec = TvTuneCommandSpec {
             operation: TvTuneOperation::Transfer,
-            argv: vec![
-                "bench".to_owned(),
-                "tune".to_owned(),
-                "transfer".to_owned(),
-                "--run".to_owned(),
-                req.run_dir.clone(),
-                "--pair".to_owned(),
-                req.pair.clone(),
-                "--json".to_owned(),
-            ],
+            argv,
             timeout_secs: self.default_timeout_secs,
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
@@ -1355,8 +1492,7 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
             operation: TvTuneOperation::Transfer,
             experiment_id: self.checkpoint.experiment_id.clone(),
-            run_dir: req.run_dir.clone(),
-            pair: req.pair.clone(),
+            input_path: req.input_path.clone(),
             tv_payload,
         })
     }
@@ -1465,9 +1601,10 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
     fn commit_staged_transition(
         &mut self,
         next_ckpt: TvTuneSessionCheckpoint,
-        event: &TvTuneEventV1,
+        event: &TvTunePrxEventV2,
     ) -> Result<(), TvTuneError> {
-        // Persist checkpoint atomically first, then append event ledger, then swap in-memory state.
+        event.validate()?;
+        // Persist checkpoint atomically first, then append v2 event ledger, then swap in-memory state.
         write_private_json_atomic(&self.checkpoint_path(), &next_ckpt).map_err(|e| TvTuneError::PersistenceFailed {
             detail: format!("failed writing durable checkpoint: {e}"),
         })?;
@@ -1477,31 +1614,17 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
     }
 }
 
-/// Strictly parse and validate all `tv.tune.event.v1` JSONL rows persisted on disk.
-pub fn load_tune_event_ledger(path: &Path) -> Result<Vec<TvTuneEventV1>, TvTuneError> {
-    let raw = fs::read_to_string(path).map_err(|e| TvTuneError::ArtifactCorrupted {
-        detail: format!("failed reading event ledger {}: {e}", path.display()),
-    })?;
-    let mut events = Vec::new();
-    for (idx, line) in raw.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        verify_no_duplicate_json_keys(trimmed).map_err(|e| TvTuneError::ArtifactCorrupted {
-            detail: format!("duplicate JSON keys on ledger line {}: {e}", idx + 1),
-        })?;
-        let ev: TvTuneEventV1 = serde_json::from_str(trimmed).map_err(|e| TvTuneError::ArtifactCorrupted {
-            detail: format!("invalid tv.tune.event.v1 on ledger line {}: {e}", idx + 1),
-        })?;
-        if ev.schema != TV_TUNE_EVENT_SCHEMA_V1 {
-            return Err(TvTuneError::ArtifactCorrupted {
-                detail: format!("unexpected schema `{}` on ledger line {}", ev.schema, idx + 1),
-            });
-        }
-        events.push(ev);
-    }
-    Ok(events)
+/// Strictly parse and validate all persisted tuning events on disk, supporting both
+/// `tv.tune.prx_event.v2` and read-only migration of legacy `tv.tune.event.v1`.
+pub fn load_tune_event_ledger(path: &Path) -> Result<Vec<TvTunePrxEventV2>, TvTuneError> {
+    let versioned = load_tune_event_ledger_versioned(path)?;
+    Ok(versioned
+        .into_iter()
+        .map(|ev| match ev {
+            TvTuneEventVersioned::V2(v2) => v2,
+            TvTuneEventVersioned::V1(v1) => TvTunePrxEventV2::from_legacy_v1(v1),
+        })
+        .collect())
 }
 
 /// Strictly parse a mixed or versioned JSONL event ledger (`tv.tune.prx_event.v2` or legacy `tv.tune.event.v1`).
@@ -1564,9 +1687,9 @@ pub fn tv_tune_operation_manifest_v2() -> Value {
     })
 }
 
-fn append_event_jsonl(path: &Path, event: &TvTuneEventV1) -> Result<(), TvTuneError> {
+fn append_event_jsonl(path: &Path, event: &TvTunePrxEventV2) -> Result<(), TvTuneError> {
     let line = serde_json::to_string(event).map_err(|e| TvTuneError::PersistenceFailed {
-        detail: format!("failed serializing tv.tune.event.v1 row: {e}"),
+        detail: format!("failed serializing tv.tune.prx_event.v2 row: {e}"),
     })?;
     let mut file =
         OpenOptions::new()
@@ -1633,6 +1756,7 @@ fn validate_safe_cli_value(field: &str, value: &str) -> Result<(), TvTuneError> 
 fn verify_optional_context_baseline(payload: &Value, min_tokens: u64) -> Result<u64, TvTuneError> {
     let observed = payload
         .get("baseline_context_tokens")
+        .or_else(|| payload.get("requested_context_cap"))
         .or_else(|| payload.get("context_length"))
         .or_else(|| payload.get("max_context_tokens"))
         .and_then(Value::as_u64);

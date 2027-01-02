@@ -236,7 +236,11 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
         )
         .route(
             "/v1/decisions",
-            post(|Json(body): Json<Value>| async move {
+            post(|headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                let mut resp_headers = axum::http::HeaderMap::new();
+                if let Some(req_id) = headers.get("x-tv-request-id").cloned() {
+                    resp_headers.insert(axum::http::HeaderName::from_static("x-tv-request-id"), req_id);
+                }
                 let model = body
                     .get("model")
                     .and_then(Value::as_str)
@@ -259,16 +263,19 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
                     }
                     (v, 0usize, 1.0_f64, false)
                 };
-                Json(json!({
-                    "model": model,
-                    "probs": probs,
-                    "best_index": best_index,
-                    "confidence": confidence,
-                    "entropy_nats": 0.28,
-                    "should_abstain": should_abstain,
-                    "escalate_loops": should_abstain,
-                    "decision_ms": 1.4
-                }))
+                (
+                    resp_headers,
+                    Json(json!({
+                        "model": model,
+                        "probs": probs,
+                        "best_index": best_index,
+                        "confidence": confidence,
+                        "entropy_nats": 0.28,
+                        "should_abstain": should_abstain,
+                        "escalate_loops": should_abstain,
+                        "decision_ms": 1.4
+                    })),
+                )
             }),
         );
 
@@ -313,7 +320,33 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
     assert_eq!(report.target_profile.as_deref(), Some("local_loopback"));
     assert_eq!(report.baseline_context_tokens, BASELINE_CONTEXT_TOKENS);
     assert_eq!(report.domains.len(), 8);
-    assert!(report.all_domains_passed, "expected all 8 domains + J1 to pass");
+    // Without a physical mobile device verifying post_action_delta_verified, MobileControl MUST NOT
+    // falsely emit AllRequiredPassed; all 7 other domains pass cleanly.
+    let mobile_domain = report
+        .domains
+        .iter()
+        .find(|d| d.domain == JointDomainKind::MobileControl)
+        .expect("test: mobile_control record");
+    assert!(
+        !mobile_domain.passed,
+        "MobileControl must not falsely pass with post_action_delta_verified=false"
+    );
+    assert_eq!(
+        mobile_domain.evidence.attestation.outcome,
+        crate::self_system::evolution::tv_contracts::TvEvidenceOutcome::AssertionFailed
+    );
+    assert!(
+        report
+            .domains
+            .iter()
+            .filter(|d| d.domain != JointDomainKind::MobileControl)
+            .all(|d| d.passed),
+        "expected all 7 non-mobile protocol domains to pass"
+    );
+    assert!(
+        !report.all_domains_passed,
+        "all_domains_passed must be false when MobileControl lacks physical device post-action verification"
+    );
 
     let j1 = report.j1_receipt.as_ref().expect("test: j1 receipt present");
     assert!(j1.formal_scoring_allowed);
@@ -464,4 +497,73 @@ async fn joint_regression_cli_fails_nonzero_on_digest_mismatch_and_forbids_mock_
     .await
     .expect_err("manifest + allow-demo-model must fail closed");
     assert!(err_demo.to_string().contains("forbids --allow-demo-model"));
+
+    // Programmatic run_and_write_live_joint_regression with manifest + allow_demo_model MUST fail closed.
+    let prog_cfg = LiveJointRegressionConfig {
+        run_id: "prog-demo-guard".to_owned(),
+        endpoint: "http://127.0.0.1:18080/v1".to_owned(),
+        expected_model_id: None,
+        expected_base_sha256: None,
+        expected_adapter_sha256: None,
+        expected_tokenizer_sha256: None,
+        expected_template_sha256: None,
+        expected_compose_graph_sha256: None,
+        expected_jev_head_sha256: None,
+        expected_quant_codec: None,
+        expected_abliteration_patch_sha256: None,
+        expected_plan_sha256: None,
+        expected_gate_sha256: None,
+        require_tv_manifest: Some(tmp.path().join("approved.json")),
+        strict_decisions: true,
+        api_key_env: None,
+        allow_demo_model: true,
+        enforce_loop1_latency_gate: false,
+        timeout_secs: 5,
+        domains: vec![JointDomainKind::VoiceStreaming],
+        handoff_digest: None,
+        repo_commit: "a".repeat(40),
+    };
+    let prog_err = run_and_write_live_joint_regression(&tmp.path().join("out_prog"), &prog_cfg, None)
+        .await
+        .expect_err("programmatic manifest + allow_demo_model must fail closed");
+    assert!(prog_err.to_string().contains("forbids allow_demo_model=true"));
+
+    // Malformed --require-tv-manifest JSON MUST surface its parse error (never swallowed via .ok()).
+    let bad_manifest = tmp.path().join("broken_manifest.json");
+    std::fs::write(&bad_manifest, "{ not valid json").expect("write broken manifest");
+    let err_bad = crate::research::cli::handle_command(
+        crate::research::cli::ResearchCommands::JointRegression(Box::new(
+            crate::research::cli::JointRegressionCliArgs {
+                out: tmp.path().join("out_bad"),
+                mock: false,
+                tv_endpoint: None,
+                model: None,
+                expected_base_sha256: None,
+                expected_adapter_sha256: None,
+                expected_tokenizer_sha256: None,
+                expected_template_sha256: None,
+                expected_compose_graph_sha256: None,
+                expected_jev_head_sha256: None,
+                expected_quant_codec: None,
+                expected_abliteration_patch_sha256: None,
+                expected_plan_sha256: None,
+                expected_gate_sha256: None,
+                require_tv_manifest: Some(bad_manifest),
+                strict_decisions: true,
+                api_key_env: None,
+                allow_demo_model: false,
+                enforce_loop1_latency_gate: false,
+                timeout_secs: 15,
+                domains: None,
+                handoff: None,
+            },
+        )),
+        &cfg,
+    )
+    .await
+    .expect_err("malformed manifest JSON must surface parse error");
+    assert!(
+        err_bad.to_string().contains("invalid Tensvode evaluation manifest"),
+        "expected manifest parse error, got: {err_bad:#}"
+    );
 }

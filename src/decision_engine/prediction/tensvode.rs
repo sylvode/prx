@@ -181,6 +181,8 @@ pub struct TensvodeDecisionResult {
     pub domain_scores: BTreeMap<String, f64>,
     pub decision_ms: f64,
     pub served_via: DecisionServedVia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// Redacted error returned by [`evaluate_bounded_decision`].
@@ -329,6 +331,13 @@ pub fn parse_decisions_payload(
         domain_scores,
         decision_ms,
         served_via: DecisionServedVia::DecisionsEndpoint,
+        request_id: payload
+            .get("request_id")
+            .or_else(|| payload.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
     })
 }
 
@@ -483,6 +492,12 @@ pub fn parse_logprobs_fallback_payload(
         domain_scores: BTreeMap::new(),
         decision_ms: elapsed_ms,
         served_via: DecisionServedVia::LogprobsFallback,
+        request_id: payload
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
     })
 }
 
@@ -542,11 +557,19 @@ pub async fn evaluate_bounded_decision_with_policy(
         ));
     }
 
+    if !allow_completions_fallback && is_demo_or_tier0_model_id(&query.model) {
+        return Err(TensvodeDecisionError::InvalidQuery(format!(
+            "strict decision evaluation rejects demo/tier0 model '{}'",
+            query.model
+        )));
+    }
+
     let options = effective_options(query);
     let redacted_base = redact_endpoint_userinfo(endpoint).into_owned();
     let decisions_url = decisions_endpoint_url(endpoint)
         .ok_or_else(|| TensvodeDecisionError::InvalidEndpoint(format!("invalid endpoint URL {redacted_base}")))?;
 
+    let sent_request_id = uuid::Uuid::new_v4().to_string();
     let started = Instant::now();
     let mut body = json!({
         "model": query.model,
@@ -561,7 +584,11 @@ pub async fn evaluate_bounded_decision_with_policy(
         obj.insert("state".to_owned(), state.clone());
     }
 
-    let mut req = client.post(&decisions_url).timeout(timeout).json(&body);
+    let mut req = client
+        .post(&decisions_url)
+        .timeout(timeout)
+        .header("x-tv-request-id", &sent_request_id)
+        .json(&body);
     if let Some(api_key) = credential.and_then(ResolvedCredential::api_key) {
         req = req.bearer_auth(api_key);
     }
@@ -573,13 +600,44 @@ pub async fn evaluate_bounded_decision_with_policy(
         )))
     })?;
     let status = resp.status().as_u16();
+    let echoed_header_req_id = resp
+        .headers()
+        .get("x-tv-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     if resp.status().is_success() {
         let payload: Value = resp
             .json()
             .await
             .map_err(|err| TensvodeDecisionError::InvalidResponse(redact_secrets(&err.to_string())))?;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        return parse_decisions_payload(&payload, query, &options, elapsed_ms);
+        let mut parsed = parse_decisions_payload(&payload, query, &options, elapsed_ms)?;
+        let effective_req_id = echoed_header_req_id.or_else(|| parsed.request_id.clone());
+        if !allow_completions_fallback {
+            match effective_req_id.as_deref() {
+                None => {
+                    return Err(TensvodeDecisionError::InvalidResponse(
+                        "strict /v1/decisions response missing x-tv-request-id echo".to_owned(),
+                    ));
+                }
+                Some(echoed) if echoed != sent_request_id => {
+                    return Err(TensvodeDecisionError::InvalidResponse(format!(
+                        "strict /v1/decisions x-tv-request-id mismatch: sent '{sent_request_id}', echoed '{echoed}'"
+                    )));
+                }
+                Some(_) => {}
+            }
+            if is_demo_or_tier0_model_id(&parsed.model) {
+                return Err(TensvodeDecisionError::InvalidResponse(format!(
+                    "strict /v1/decisions response reported forbidden demo/tier0 model '{}'",
+                    parsed.model
+                )));
+            }
+        }
+        parsed.request_id = effective_req_id;
+        return Ok(parsed);
     }
 
     // Graceful fallback to first-token logprobs only when explicitly allowed by policy.
@@ -636,18 +694,51 @@ pub async fn evaluate_bounded_decision_with_policy(
 ///
 /// Accepts either:
 /// 1. Full System-One multi-question wire responses (`{"model": ..., "answers": {...}}`), or
-/// 2. Native single-pass JEV decision responses (`{"probs": [...], "confidence": ..., "should_abstain": ...}`),
-///    projecting the calibrated probability distribution cleanly onto every question in `request`.
+/// 2. Single-question native JEV decision responses (`{"model": ..., "probs": [...]}`),
+///    never projecting one flat `probs` vector across multiple questions.
 pub fn decode_system_one_response(
     request: &DecisionRequest,
     codec: &SystemOneCodec<'_>,
     body: &[u8],
     envelope: ResponseEnvelope<'_>,
 ) -> Result<DecisionResponse, DecisionError> {
+    decode_system_one_response_inner(request, codec, body, envelope, false)
+}
+
+/// Strictly decode a Tensvode `/v1/decisions` response, requiring an explicit non-demo model
+/// identifier, non-empty `provider_request_id`, exact candidate cardinality matching, and an
+/// explicit `"answers"` map for multi-question requests (forbidding projected/uniform fallbacks).
+pub fn decode_system_one_response_strict(
+    request: &DecisionRequest,
+    codec: &SystemOneCodec<'_>,
+    body: &[u8],
+    envelope: ResponseEnvelope<'_>,
+) -> Result<DecisionResponse, DecisionError> {
+    decode_system_one_response_inner(request, codec, body, envelope, true)
+}
+
+fn decode_system_one_response_inner(
+    request: &DecisionRequest,
+    codec: &SystemOneCodec<'_>,
+    body: &[u8],
+    envelope: ResponseEnvelope<'_>,
+    strict: bool,
+) -> Result<DecisionResponse, DecisionError> {
+    if strict && envelope.provider_request_id.is_none_or(|s| s.trim().is_empty()) {
+        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+    }
     let parsed: Value =
         serde_json::from_slice(body).map_err(|_| DecisionError::InvalidResponse(ValidationRule::Malformed))?;
     if parsed.get("answers").is_some() {
-        return codec.decode_response(body, envelope);
+        let decoded = codec.decode_response(body, envelope)?;
+        if strict && is_demo_or_tier0_model_id(&decoded.resolved_model) {
+            return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+        }
+        return Ok(decoded);
+    }
+    // Flat `probs` payloads only specify one question; never project across multi-question batches.
+    if request.questions().len() != 1 {
+        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
     }
     let probs_arr = parsed
         .get("probs")
@@ -672,14 +763,20 @@ pub fn decode_system_one_response(
         return Err(DecisionError::InvalidResponse(ValidationRule::ProbabilitySum));
     }
     let p_positive = probs.first().copied().unwrap_or(0.5).clamp(0.0, 1.0);
-    let model = parsed
+    let body_model = parsed
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| request.model())
-        .unwrap_or("tensvode")
-        .to_owned();
+        .filter(|s| !s.is_empty());
+    let model = if strict {
+        let explicit = body_model.ok_or(DecisionError::InvalidResponse(ValidationRule::Malformed))?;
+        if is_demo_or_tier0_model_id(explicit) {
+            return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+        }
+        explicit.to_owned()
+    } else {
+        body_model.or_else(|| request.model()).unwrap_or("tensvode").to_owned()
+    };
 
     let mut answers: BTreeMap<QuestionId, DecisionAnswer> = BTreeMap::new();
     for (qid, question) in request.questions() {
@@ -701,24 +798,6 @@ pub fn decode_system_one_response(
         response_sha256,
         raw_bytes,
     })
-}
-
-/// Strictly decode a Tensvode `/v1/decisions` response, requiring an explicit non-demo model
-/// identifier and `provider_request_id` in addition to exact probability cardinality matching.
-pub fn decode_system_one_response_strict(
-    request: &DecisionRequest,
-    codec: &SystemOneCodec<'_>,
-    body: &[u8],
-    envelope: ResponseEnvelope<'_>,
-) -> Result<DecisionResponse, DecisionError> {
-    if envelope.provider_request_id.is_none_or(|s| s.trim().is_empty()) {
-        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
-    }
-    let decoded = decode_system_one_response(request, codec, body, envelope)?;
-    if is_demo_or_tier0_model_id(&decoded.resolved_model) {
-        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
-    }
-    Ok(decoded)
 }
 
 fn project_probs_to_question(
@@ -824,6 +903,8 @@ mod tests {
         decisions_payload: Value,
         completions_payload: Value,
         required_bearer: Option<String>,
+        echo_request_id: bool,
+        override_echo_request_id: Option<String>,
     }
 
     async fn spawn_server(state: MockDecisionServer) -> (u16, tokio::task::JoinHandle<()>) {
@@ -837,16 +918,34 @@ mod tests {
                     |State(st): State<Arc<MockDecisionServer>>,
                      headers: axum::http::HeaderMap,
                      Json(_req): Json<Value>| async move {
+                        let mut resp_headers = axum::http::HeaderMap::new();
+                        if st.echo_request_id {
+                            let echoed = st.override_echo_request_id.clone().or_else(|| {
+                                headers
+                                    .get("x-tv-request-id")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(ToOwned::to_owned)
+                            });
+                            if let Some(val) = echoed
+                                && let Ok(hv) = axum::http::HeaderValue::from_str(&val)
+                            {
+                                resp_headers.insert(axum::http::HeaderName::from_static("x-tv-request-id"), hv);
+                            }
+                        }
                         if let Some(ref expected) = st.required_bearer {
                             let ok = headers
                                 .get(axum::http::header::AUTHORIZATION)
                                 .and_then(|v| v.to_str().ok())
                                 == Some(format!("Bearer {expected}").as_str());
                             if !ok {
-                                return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"})));
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    resp_headers,
+                                    Json(json!({"error": "unauthorized"})),
+                                );
                             }
                         }
-                        (st.decisions_status, Json(st.decisions_payload.clone()))
+                        (st.decisions_status, resp_headers, Json(st.decisions_payload.clone()))
                     },
                 ),
             )
@@ -892,6 +991,8 @@ mod tests {
             }),
             completions_payload: json!({}),
             required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
         })
         .await;
         let client = loopback_decision_client();
@@ -963,6 +1064,8 @@ mod tests {
                 }]
             }),
             required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
         })
         .await;
         let client = loopback_decision_client();
@@ -1003,6 +1106,8 @@ mod tests {
             }),
             completions_payload: json!({}),
             required_bearer: Some("tv-secret-token-xyz".to_owned()),
+            echo_request_id: true,
+            override_echo_request_id: None,
         })
         .await;
         let client = loopback_decision_client();
@@ -1071,6 +1176,8 @@ mod tests {
             }),
             completions_payload: json!({}),
             required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
         })
         .await;
         let workspace = tempfile::tempdir().unwrap();
@@ -1187,6 +1294,8 @@ mod tests {
                 }]
             }),
             required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
         })
         .await;
         let client = loopback_decision_client();
@@ -1325,5 +1434,127 @@ mod tests {
         )
         .expect("exact 3-option probs with request_id and real model pass");
         assert_eq!(ok.resolved_model, "ink-s23");
+
+        // 4. Multi-question request with flat `probs` (missing `"answers"`) MUST fail closed!
+        let mut multi_questions = BTreeMap::new();
+        multi_questions.insert(
+            QuestionId::global(GlobalQuestion::EvidenceSufficient),
+            DecisionQuestion::Noul {
+                instructions: StructuredValue::try_from(json!("Q1")).unwrap(),
+                criteria: None,
+            },
+        );
+        multi_questions.insert(
+            QuestionId::global(GlobalQuestion::NeedsFreshState),
+            DecisionQuestion::Noul {
+                instructions: StructuredValue::try_from(json!("Q2")).unwrap(),
+                criteria: None,
+            },
+        );
+        let multi_req = DecisionRequest::seal(
+            RequestParts {
+                state: StructuredValue::try_from(json!({"goal": "multi"})).unwrap(),
+                questions: multi_questions,
+                model: Some("ink-s23".to_owned()),
+                state_fingerprint: "s".to_owned(),
+                candidate_set_hash: "c".to_owned(),
+                policy_version: Arc::from("p"),
+                catalog_generation: "g".to_owned(),
+                omitted_questions: Vec::new(),
+                approval_pending: false,
+            },
+            &key,
+            Instant::now() + Duration::from_secs(30),
+            &RequestLimits::default(),
+        )
+        .unwrap();
+        let multi_codec = SystemOneCodec::new(&multi_req, &key).unwrap();
+        let flat_body = serde_json::to_vec(&json!({
+            "model": "ink-s23",
+            "probs": [0.8, 0.2]
+        }))
+        .unwrap();
+        assert!(
+            decode_system_one_response_strict(
+                &multi_req,
+                &multi_codec,
+                &flat_body,
+                ResponseEnvelope {
+                    backend: NAME,
+                    provider_request_id: Some("tv-req-multi"),
+                    elapsed_ms: 1,
+                },
+            )
+            .is_err(),
+            "strict decode must never project one flat probs vector across multiple questions"
+        );
+
+        // 5. evaluate_bounded_decision_strict enforces x-tv-request-id echo and rejects demo models.
+        let (no_echo_port, no_echo_h) = spawn_server(MockDecisionServer {
+            decisions_status: StatusCode::OK,
+            decisions_payload: json!({ "model": "ink-s23", "probs": [0.9, 0.1] }),
+            completions_payload: json!({}),
+            required_bearer: None,
+            echo_request_id: false,
+            override_echo_request_id: None,
+        })
+        .await;
+        assert!(
+            evaluate_bounded_decision_strict(
+                &client,
+                &format!("http://127.0.0.1:{no_echo_port}/v1"),
+                None,
+                &query,
+                Duration::from_secs(5),
+            )
+            .await
+            .is_err(),
+            "strict /v1/decisions must fail closed when x-tv-request-id echo is omitted"
+        );
+        no_echo_h.abort();
+
+        let (demo_port, demo_h) = spawn_server(MockDecisionServer {
+            decisions_status: StatusCode::OK,
+            decisions_payload: json!({ "model": "tensvode-tier0", "probs": [0.9, 0.1] }),
+            completions_payload: json!({}),
+            required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
+        })
+        .await;
+        assert!(
+            evaluate_bounded_decision_strict(
+                &client,
+                &format!("http://127.0.0.1:{demo_port}/v1"),
+                None,
+                &query,
+                Duration::from_secs(5),
+            )
+            .await
+            .is_err(),
+            "strict /v1/decisions must reject tensvode-tier0 / demo model responses"
+        );
+        demo_h.abort();
+
+        let (ok_port, ok_h) = spawn_server(MockDecisionServer {
+            decisions_status: StatusCode::OK,
+            decisions_payload: json!({ "model": "ink-s23", "probs": [0.9, 0.1] }),
+            completions_payload: json!({}),
+            required_bearer: None,
+            echo_request_id: true,
+            override_echo_request_id: None,
+        })
+        .await;
+        let strict_res = evaluate_bounded_decision_strict(
+            &client,
+            &format!("http://127.0.0.1:{ok_port}/v1"),
+            None,
+            &query,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("strict /v1/decisions with echoed x-tv-request-id and real model succeeds");
+        assert!(strict_res.request_id.as_deref().is_some_and(|s| !s.is_empty()));
+        ok_h.abort();
     }
 }

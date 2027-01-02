@@ -68,6 +68,8 @@ const MIN_ATTEMPT: Duration = Duration::from_millis(20);
 
 /// The request-id header a compatible endpoint may return.
 const REQUEST_ID_HEADER: &str = "x-request-id";
+/// The correlation request-id header required by Tensvode (`CONTRACT-ALIGN.md §3.1`).
+const TENSVODE_REQUEST_ID_HEADER: &str = "x-tv-request-id";
 
 /// Where a failed attempt leaves the retry decision.
 struct Failure {
@@ -140,7 +142,8 @@ impl Service {
     /// puts it in the body.
     const fn request_id_header(self) -> Option<&'static str> {
         match self {
-            Self::Compatible | Self::Tensvode => Some(REQUEST_ID_HEADER),
+            Self::Compatible => Some(REQUEST_ID_HEADER),
+            Self::Tensvode => Some(TENSVODE_REQUEST_ID_HEADER),
             Self::TypeSafe => Some(typesafe::REQUEST_ID_HEADER),
             Self::OpenRouter => None,
         }
@@ -365,6 +368,9 @@ impl CompatibleHttpBackend {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::USER_AGENT, concat!("prx/", env!("CARGO_PKG_VERSION")))
             .body(body.bytes().to_vec());
+        if self.service == Service::Tensvode {
+            builder = builder.header(TENSVODE_REQUEST_ID_HEADER, request_id);
+        }
         if let Some(credential) = self.credential.api_key() {
             builder = builder.bearer_auth(credential);
         }
@@ -436,13 +442,16 @@ impl CompatibleHttpBackend {
                 retry_after: retry_after_ms.map(Duration::from_millis),
             });
         }
-        let request_id = self
+        let response_request_id = self
             .service
             .request_id_header()
             .and_then(|header| response.headers().get(header))
             .and_then(|value| value.to_str().ok())
             .and_then(provider_request_id)
             .map(str::to_string);
+        if self.service == Service::Tensvode && response_request_id.as_deref() != Some(request_id) {
+            return Err(DecisionError::InvalidResponse(ValidationRule::Malformed).into());
+        }
         let limit = usize::try_from(self.max_response_bytes).unwrap_or(usize::MAX);
         // A declared length over the limit is refused before any byte is
         // read, and no chunk is kept past the limit (D-086 F-8).
@@ -469,13 +478,13 @@ impl CompatibleHttpBackend {
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let response = match self.service {
             Service::OpenRouter => openrouter::decode_response(codec, &bytes, elapsed_ms),
-            Service::Tensvode => tensvode::decode_system_one_response(
+            Service::Tensvode => tensvode::decode_system_one_response_strict(
                 request,
                 codec,
                 &bytes,
                 ResponseEnvelope {
                     backend: self.service.name(),
-                    provider_request_id: request_id.as_deref(),
+                    provider_request_id: response_request_id.as_deref(),
                     elapsed_ms,
                 },
             ),
@@ -483,7 +492,7 @@ impl CompatibleHttpBackend {
                 &bytes,
                 ResponseEnvelope {
                     backend: self.service.name(),
-                    provider_request_id: request_id.as_deref(),
+                    provider_request_id: response_request_id.as_deref(),
                     elapsed_ms,
                 },
             ),

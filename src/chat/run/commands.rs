@@ -309,6 +309,10 @@
             continue;
         }
         if user_input == "/model save-default" {
+            if crate::providers::tensvode_strict::current_tv_eval_session().is_some_and(|e| e.is_strict()) {
+                emit_chat_output("Cannot modify model defaults while --require-tv-manifest is active.");
+                continue;
+            }
             let saved = super::model_commands::save_default(&config, provider_name, &current_model_owned, &provider_runtime_options).await;
             match saved {
                 Ok(()) => emit_chat_output("Saved the current model and level as the default."),
@@ -318,6 +322,10 @@
         }
         let is_level_command = user_input.starts_with("/level ");
         if is_level_command || user_input.starts_with("/model ") {
+            if crate::providers::tensvode_strict::current_tv_eval_session().is_some_and(|e| e.is_strict()) {
+                emit_chat_output("Cannot switch model or level while --require-tv-manifest is active.");
+                continue;
+            }
             let (mut selected_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
                 Ok(selection) => selection,
                 Err(error) => { emit_chat_output(&crate::security::redaction::redact_provider_text(&format!("{error:#}"))); continue; }
@@ -433,6 +441,10 @@
         // original primary); when switching back to the original primary we reuse
         // `config.api_key`/`config.api_url`.
         if let Some(raw) = user_input.strip_prefix("/provider ") {
+            if crate::providers::tensvode_strict::current_tv_eval_session().is_some_and(|e| e.is_strict()) {
+                emit_chat_output("Cannot switch provider while --require-tv-manifest is active.");
+                continue;
+            }
             let mut parts = raw.split_whitespace();
             // Own the parsed tokens up front so we can freely reassign the runtime
             // provider/model state below without lingering borrows.

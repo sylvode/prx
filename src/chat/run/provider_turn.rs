@@ -968,7 +968,7 @@
                         && let Some(ref eval) = eval_session
                     {
                         eval.note_terminal_visible_text(&final_text);
-                        eval.record_turn_summary(Some(&final_text), "completed", None, None);
+                        eval.record_turn_summary(Some(&final_text), "completed", Some(0), None)?;
                     }
                     let terminal_usage = match finalize_chat_success_turn(
                         chat_turn_binding.as_deref(),
@@ -1074,7 +1074,7 @@
                     if one_shot.is_none()
                         && let Some(ref eval) = eval_session
                     {
-                        eval.record_turn_summary(None, "failed", None, Some(&err));
+                        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err));
                     }
                     surface_turn_elapsed_message(
                         &chat_dispatcher,
@@ -1115,6 +1115,11 @@
                         false,
                         Some(history_len_before_user_turn),
                     );
+                    if one_shot.is_none()
+                        && let Some(ref eval) = eval_session
+                    {
+                        let _ = eval.record_turn_summary(None, "cancelled", Some(1), Some("redux driver cancelled"));
+                    }
                     publish_main_queue_status(&chat_dispatcher, &turn_scheduler);
                     publish_provider_worker_status(&chat_dispatcher, &provider_turn_workers);
                 }
@@ -1348,7 +1353,7 @@
                     if one_shot.is_none()
                         && let Some(ref eval) = eval_session
                     {
-                        eval.record_turn_summary(None, "failed", None, Some(&err_text));
+                        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err_text));
                     }
                     // Phase E (5a-4): same dual_write_guard reasoning as the timeout branch.
                     if !dual_write_guard.is_active() {
@@ -1804,7 +1809,7 @@
             && let Some(ref eval) = eval_session
         {
             eval.note_terminal_visible_text(display_response);
-            eval.record_turn_summary(Some(display_response), "completed", None, None);
+            eval.record_turn_summary(Some(display_response), "completed", Some(0), None)?;
         }
 
         // P0-1 fix: in Both/Redux mode the old path is gated by dual_write_guard.

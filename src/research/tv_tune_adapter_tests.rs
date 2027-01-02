@@ -1096,6 +1096,62 @@ fn tv_tune_v2_event_schema_and_legacy_v1_parser() {
         })
     ));
 
+    // Exact cross-repo TV `PrxTuneEventV1` v2 JSON (`is_control_plane_only: true`, no `permit_id` / `is_gpu_execution_receipt`).
+    let tv_v2_live = json!({
+        "schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
+        "event_seq": 2,
+        "experiment_id": "exp_v2",
+        "operation": "tune.submit",
+        "candidate_id": "c1",
+        "candidate_digest": "sha256_c1",
+        "checkpoint_persisted": true,
+        "status": "bounded_live_submit",
+        "detail": "from TV PrxTuneSessionContract",
+        "execution_mode": "bounded_live_submit",
+        "is_control_plane_only": true
+    });
+    let parsed_tv_live = parse_tv_tune_event_versioned(&tv_v2_live.to_string()).expect("parse exact TV v2 event");
+    assert!(!parsed_tv_live.is_gpu_execution_receipt());
+    assert!(matches!(
+        parsed_tv_live,
+        TvTuneEventVersioned::V2(TvTunePrxEventV2 {
+            execution_mode: TvTuneExecutionMode::LiveExecuted,
+            is_control_plane_only: true,
+            ..
+        })
+    ));
+
+    // Exact cross-repo TV checkpoint JSON (`PrxTuneSessionContract` with v2 events) loads cleanly.
+    let tv_ckpt_json = json!({
+        "experiment_id": "exp_v2",
+        "max_proposals": 4,
+        "seen_candidate_digests": ["sha256_c1"],
+        "events": [
+            {
+                "schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
+                "event_seq": 1,
+                "experiment_id": "exp_v2",
+                "operation": "tune.propose",
+                "candidate_id": "c1",
+                "candidate_digest": "sha256_c1",
+                "checkpoint_persisted": true,
+                "status": "accepted",
+                "detail": "bounded proposal checkpointed",
+                "execution_mode": "validated_only",
+                "is_control_plane_only": true
+            }
+        ],
+        "checkpoint_count": 1,
+        "cancelled": false
+    });
+    let parsed_tv_ckpt =
+        TvTuneSessionCheckpoint::from_checkpoint_json(&tv_ckpt_json.to_string()).expect("parse TV v2 checkpoint");
+    assert_eq!(parsed_tv_ckpt.events.len(), 1);
+    assert_eq!(
+        parsed_tv_ckpt.events.first().map(|e| e.schema.as_str()),
+        Some(TV_TUNE_PRX_EVENT_SCHEMA_V2)
+    );
+
     let v2_live = json!({
         "schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
         "event_seq": 2,
@@ -1107,6 +1163,7 @@ fn tv_tune_v2_event_schema_and_legacy_v1_parser() {
         "checkpoint_persisted": true,
         "status": "bounded_live_submit",
         "detail": "permitted live run",
+        "is_control_plane_only": true,
         "permit_id": "permit-001",
         "is_gpu_execution_receipt": false
     });
@@ -1145,10 +1202,13 @@ fn tv_tune_v2_event_schema_and_legacy_v1_parser() {
         .insert("is_gpu_execution_receipt".to_owned(), json!(true));
     assert!(parse_tv_tune_event_versioned(&forged_gpu.to_string()).is_err());
 
-    // Live submit event missing permit_id MUST fail closed.
-    let mut missing_permit = v2_live;
-    missing_permit.as_object_mut().expect("obj").remove("permit_id");
-    assert!(parse_tv_tune_event_versioned(&missing_permit.to_string()).is_err());
+    // Control-plane event claiming is_control_plane_only=false MUST fail closed.
+    let mut forged_cp = v2_live;
+    forged_cp
+        .as_object_mut()
+        .expect("obj")
+        .insert("is_control_plane_only".to_owned(), json!(false));
+    assert!(parse_tv_tune_event_versioned(&forged_cp.to_string()).is_err());
 
     // Unknown schema MUST fail closed.
     let unknown_schema = json!({"schema": "tv.tune.event.v99"});
@@ -1299,8 +1359,16 @@ async fn tv_tune_bounded_live_submit_probe_1m_transfer_and_blind_set_controls() 
         .expect("permitted bounded_live_submit succeeds");
     assert_eq!(live_rcpt.execution_mode, TvTuneExecutionMode::LiveExecuted);
     assert_eq!(live_rcpt.v2_event.schema, TV_TUNE_PRX_EVENT_SCHEMA_V2);
+    assert!(live_rcpt.v2_event.is_control_plane_only);
     assert_eq!(live_rcpt.v2_event.permit_id.as_deref(), Some("permit-p3-01"));
     assert!(!live_rcpt.v2_event.is_gpu_execution_receipt);
+    // Persisted ledger and checkpoint MUST preserve v2 schema + execution_mode + is_control_plane_only.
+    let persisted_ledger = load_tune_event_ledger(&dir.path().join("agent-trace.jsonl")).expect("read v2 ledger");
+    let last_persisted = persisted_ledger.last().expect("persisted submit event");
+    assert_eq!(last_persisted.schema, TV_TUNE_PRX_EVENT_SCHEMA_V2);
+    assert_eq!(last_persisted.execution_mode, TvTuneExecutionMode::LiveExecuted);
+    assert!(last_persisted.is_control_plane_only);
+
     let submit_call = executor.calls().pop().expect("recorded submit call");
     assert!(
         !submit_call.argv.iter().any(|arg| arg == "--offline"),
@@ -1308,11 +1376,14 @@ async fn tv_tune_bounded_live_submit_probe_1m_transfer_and_blind_set_controls() 
         submit_call.argv
     );
 
-    // tune.probe_1m enforces 1M baseline and tune.transfer runs read-only.
+    // tune.probe_1m enforces 1M baseline and invokes real TV flags (`--backend ... --json`, no `--run`).
     assert!(matches!(
         adapter
             .probe_1m(&TvTuneProbe1mRequest {
-                run_dir: "runs/exp".to_owned(),
+                backend: "metal".to_owned(),
+                device: Some(0),
+                vram_budget_mb: Some(16_384),
+                kv_bytes_per_token: None,
                 context_tokens: 32_768,
             })
             .await,
@@ -1320,19 +1391,65 @@ async fn tv_tune_bounded_live_submit_probe_1m_transfer_and_blind_set_controls() 
     ));
     let p1m = adapter
         .probe_1m(&TvTuneProbe1mRequest {
-            run_dir: "runs/exp".to_owned(),
+            backend: "metal".to_owned(),
+            device: Some(0),
+            vram_budget_mb: Some(16_384),
+            kv_bytes_per_token: Some(65_536),
             context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
         })
         .await
         .expect("probe_1m passes");
+    assert_eq!(p1m.backend, "metal");
     assert_eq!(p1m.baseline_context_tokens, TV_TUNE_BASELINE_CONTEXT_TOKENS);
+    let p1m_call = executor.calls().pop().expect("recorded probe-1m call");
+    assert_eq!(
+        p1m_call.argv,
+        vec![
+            "bench",
+            "tune",
+            "probe-1m",
+            "--backend",
+            "metal",
+            "--device",
+            "0",
+            "--vram-budget-mb",
+            "16384",
+            "--kv-bytes-per-token",
+            "65536",
+            "--json",
+        ]
+    );
 
+    // tune.transfer invokes real TV flags (`--input <json> ... --json`, no `--run`/`--pair`).
     let tr = adapter
         .transfer(&TvTuneTransferRequest {
-            run_dir: "runs/exp".to_owned(),
-            pair: "base,c_live".to_owned(),
+            input_path: "runs/transfer_bundle.json".to_owned(),
+            top_k: Some(2),
+            budget: Some(4),
+            quality_target: Some(1.05),
+            seed: Some(43),
         })
         .await
         .expect("transfer passes");
-    assert_eq!(tr.pair, "base,c_live");
+    assert_eq!(tr.input_path, "runs/transfer_bundle.json");
+    let tr_call = executor.calls().pop().expect("recorded transfer call");
+    assert_eq!(
+        tr_call.argv,
+        vec![
+            "bench",
+            "tune",
+            "transfer",
+            "--input",
+            "runs/transfer_bundle.json",
+            "--top-k",
+            "2",
+            "--budget",
+            "4",
+            "--quality-target",
+            "1.05",
+            "--seed",
+            "43",
+            "--json",
+        ]
+    );
 }

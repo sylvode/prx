@@ -63,6 +63,7 @@ pub async fn run_with_eval(
         &resolved_model,
         config.api_url.as_deref(),
         &config.reliability,
+        &config.model_routes,
     )?;
     if eval_session.as_ref().is_some_and(|s| !s.allows_retries()) {
         config.reliability.provider_retries = 0;
@@ -85,7 +86,7 @@ pub async fn run_with_eval(
     .await
     .map(|_| ());
     if let (Err(err), Some(eval)) = (&result, eval_session.as_ref()) {
-        eval.record_turn_summary(None, "failed", Some(1), Some(&err.to_string()));
+        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err.to_string()));
     }
     result
 }

@@ -4,6 +4,32 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.29] - 2027-01-02
+
+### Added
+
+- **Sylvode SD Skill Preflight Verification (`sd.prx-skill-check/1`)**:
+  - Integrated fail-closed skill bundle verification across catalog listing, deliverable and relative resource reads (`SkillReadTool`), and direct or managed skill execution (`SkillExecuteTool`).
+  - Recomputes SD-compatible bundle SHA-256 digests on every check, probes the configured `sd` CLI without swallowing errors, rejects unapproved, stale, tampered, revoked, expired, or unavailable authority states, preserves per-task approval pins across in-flight managed runs, and writes versioned consumption envelopes to `change-center.json` and optional JSONL receipts.
+- **RamFlux Reaction Protocol (`bridge_reaction_v1` / `reply.react`)**:
+  - Added RamFlux emoji reaction support across inbound context, outbound bridge protocol (`bridge_reaction_v1` and `reply.react`), and the `message_send` tool (`action = "react"`).
+
+### Performance
+
+- **1M-Context Tool Deferral & Compact Local Prompts (`src/agent/`, `src/context/`, `src/runtime/turn_context/`)**:
+  - Capped automatic tool-schema deferral at `min(context_window / 4, 4096)` tokens (`1536` tokens for local inference providers such as `tensvode`, `ollama`, `llamacpp`, `vllm`, and `sglang`) and moved deferred chat and delegation schemas behind `capability_search`, shrinking the initial tool surface while preserving exact-name invocation and `always_include` pinning.
+  - Skipped unmodified default workspace scaffold templates (preserving `IDENTITY.md` and user-edited files) when `compact_context` is active or a local inference provider is selected.
+  - Cached per-message token counts by SHA-256 in `estimate_history_tokens_with_source` to eliminate repeated quadratic `cl100k` BPE scans over long tool histories.
+
+### Fixed
+
+- **Direct `message_send` Publication & Supervised In-Turn Reactions (`src/runtime/turn_publication.rs`, `src/tools/execution/pipeline.rs`)**:
+  - Published `message_send` directly onto the active channel surface and allowed in-turn supervised reaction actions without stale approval deadlocks.
+- **Config Stack Footprint & Default Serialization (`src/config/schema/agent.rs`, `src/runtime/manage_cli/config_and_history.rs`)**:
+  - Boxed `SkillsSdCheckConfig` and omitted `[skills.sd_check]` when all fields match defaults so default config fingerprints remain stable and debug stack frames stay compact; aligned `manage_cli` test helpers with the 8 MiB main-thread stack size.
+- **Security Audit CI Stability (`.github/workflows/sec-audit.yml`)**:
+  - Raised coverage and fuzz smoke timeouts and bounded build RSS for hosted CI runners.
+
 ## [0.9.28] - 2026-12-23
 
 ### Added

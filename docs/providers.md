@@ -104,15 +104,15 @@ setting remains adapter-owned.
 [Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`) is PRX's sister pure-Rust inference and training engine in the **Sylvode** product family, built specifically for **privacy-first and air-gapped AI**:
 
 - **Zero Cloud Exposure**: `tensvode` is a built-in local provider (`default_provider = "tensvode"`, default endpoint `http://127.0.0.1:18080/v1`) that requires no API key on loopback and sends zero telemetry or user content outside the host.
-- **Shared Rust Safety & Encryption Guarantees**: Like PRX, Tensvode enforces workspace-wide `unsafe_code = "deny"`, `unwrap_used = "deny"`, and `expect_used = "deny"`, runs with zero vendor SDK build dependencies across Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, and CPU, and supports ChaCha20-Poly1305 AEAD encrypted NVMe KV persistence alongside `IsolationDomainId` multi-tenant KV partitioning.
+- **Shared Rust Safety & Encryption Guarantees**: Like PRX, Tensvode enforces workspace-wide `unsafe_code = "deny"`, `unwrap_used = "deny"`, and `expect_used = "deny"`, builds with zero vendor SDK dependencies for hardware-verified Apple Silicon Metal, NVIDIA CUDA, and CPU (plus experimental AMD ROCm, Huawei Ascend CANN, and Intel XMX backends), and supports ChaCha20-Poly1305 AEAD encrypted NVMe KV persistence alongside `IsolationDomainId` multi-tenant KV partitioning.
 - **Purpose-Built for Long-Running PRX Agent Loops**:
   - Real-time SSE streaming with incremental `delta.tool_calls`, `reasoning_content`, and full JSON Schema finite-state-machine (FSM) constrained decoding so local models emit schema-valid PRX tool arguments.
   - Sub-millisecond GPU Blit prefix snapshots (`99.8%` prefix KV cache reuse at 32K context) and multi-slot concurrent scheduling accelerate multi-turn coding sessions and parallel `sessions_spawn` / `spawn_batch` OS child processes.
 - **Hybrid Tiering & Private Weight Evolution (`tv-train`)**: Configure `tensvode` either as your primary air-gapped provider or as a named local worker (`[agents.local_worker] provider = "tensvode"`) paired with a cloud planner. Verified PRX trajectories and `auto-distill` lessons can be exported to `tv-train` for private local SFT/LoRA fine-tuning, keeping proprietary code and workflows strictly on-premise.
 
 ```sh
-# Start local Tensvode server on loopback (port 18080 matches PRX's default)
-tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
+# Start local Tensvode server on loopback (port 18080 matches PRX's default; supports GGUF or standalone TVQPACK)
+tv serve --model <path-to-gguf-or-tvqpack-dir> --host 127.0.0.1 --port 18080
 
 # Configure PRX to use Tensvode natively
 prx init --provider tensvode --model <served-model-id> --native-tools

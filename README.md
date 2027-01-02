@@ -43,16 +43,16 @@ Self-hosted, privacy-first autonomous AI runtime built in pure Rust. Single bina
 ### Deep Synergy: `PRX` + `Tensvode` (`tv` / `tv-train`)
 
 - **Shared Pure-Rust Memory-Safe DNA**: Both PRX and Tensvode are written in pure Rust (Edition 2024, MSRV `1.100.1`) with strict workspace-wide safety lints (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `expect_used = "deny"`), single-binary delivery, and zero vendor SDK build dependencies.
-- **100% Local & Air-Gapped Execution Across Five Accelerators**: Run `tv serve` locally on Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, or CPU, and connect PRX via `--provider tensvode` (`http://127.0.0.1:18080/v1`) — or reach a dedicated lab GPU privately over **[Fluxpeer](https://github.com/fluxpeer/fluxpeer)**. Prompts, repository code, memory databases, and tool outputs never leave your network.
+- **100% Local & Air-Gapped Execution**: Run `tv serve` locally with GGUF or standalone `TVQPACK` model weights on hardware-verified Apple Silicon Metal, NVIDIA CUDA, or CPU (with experimental AMD ROCm, Huawei Ascend CANN, and Intel XMX backends in Tensvode `v0.7.0`), and connect PRX via `--provider tensvode` (`http://127.0.0.1:18080/v1`) — or reach a dedicated lab GPU privately over **[Fluxpeer](https://github.com/fluxpeer/fluxpeer)**. Prompts, repository code, memory databases, and tool outputs never leave your network.
 - **Agent-Grade Local Performance & Isolation**: Tensvode delivers sub-millisecond GPU Blit prefix snapshots (`99.8%` KV cache reuse across multi-turn agent loops), encrypted NVMe SSD KV persistence, complete JSON Schema FSM constrained decoding for reliable native tool calls, and `IsolationDomainId` cache partitioning aligned with PRX's per-owner session isolation.
 - **Hybrid & Full-Stack Self-Evolution**: Run completely air-gapped on `tv serve`, or pair a frontier cloud planner with zero-cost local `tensvode` OS subagents (`sessions_spawn` / `spawn_batch`). Verified PRX trajectories and `auto-distill` recovery records can feed directly into `tv-train` for private local SFT/LoRA weight distillation, closing the loop from agent runtime to private model weights.
 
 ### Local Privacy-First Quickstart (`PRX` + `Tensvode`)
 
 ```sh
-# 1. Start Tensvode locally (Apple Metal / CUDA / CANN / ROCm / XMX / CPU)
+# 1. Start Tensvode locally (GGUF file or standalone TVQPACK directory)
 tv pull inkling2-mini
-tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
+tv serve --model <path-to-gguf-or-tvqpack-dir> --host 127.0.0.1 --port 18080
 
 # 2. Point PRX at your local Tensvode server (zero cloud keys required)
 prx init --provider tensvode --model <served-model-id> --native-tools

@@ -76,7 +76,14 @@ migration. The complete list of changes is in the [changelog](../CHANGELOG.md).
   no signal to the process itself; `/rewind` and `/apply` ask for no approval at
   Full.
 
-## 0.9.x updates through 0.9.28
+## 0.9.x updates through 0.9.29
+
+- **1M-Context Tool Deferral, SD Skill Verification & RamFlux Reactions (`0.9.29`)**:
+  - **Lean 1M-Context & Local-Provider Prompts**: Capped automatic tool-schema deferral at `min(context_window / 4, 4096)` tokens (`1536` tokens for local providers such as `tensvode`, `ollama`, and `llamacpp`), deferred chat/delegation tool schemas behind `capability_search`, skipped unmodified default scaffold templates on compact/local-provider turns, and cached per-message history token counts by SHA-256.
+  - **Sylvode SD Skill Verification (`sd.prx-skill-check/1`)**: Added fail-closed bundle SHA-256 verification and `sd` CLI authority checks across skill discovery, reads, and execution with per-task approval pins and `change-center.json` receipts.
+  - **RamFlux Reactions & Channel Publication**: Added `bridge_reaction_v1` / `reply.react` support in the RamFlux channel and `message_send`, published `message_send` directly on channel turns, and allowed in-turn supervised reactions.
+  - **Config Footprint & CI Stability**: Boxed `SkillsSdCheckConfig` with default-omitted serialization, aligned `manage_cli` test helpers with the 8 MiB stack size, and tuned `Sec Audit` coverage/fuzz timeouts and RSS limits.
+  - **Tensvode `v0.7.0` Documentation Alignment**: Updated local serving examples and backend provenance notes in `README.md` and `docs/providers.md` for `Tensvode v0.7.0` GGUF, `TVQPACK`, and Ink-Ouro serving.
 
 - **Sylvode Ecosystem Alignment, Agent Catalog Readiness & Autonomous Research (`0.9.28`)**:
   - **Sylvode Brand & Distribution Alignment**: Migrated repository URLs, documentation, installers (`install.sh` / `install.ps1`), container images (`ghcr.io/sylvode/*`), Web Console bundle, and DID/URN identifiers (`did:prx:witness#`, `urn:prx:grant:`) to `sylvode/prx` and `sylvode.org` / `docs.sylvode.org`, while preserving the `openprx` crate symbol, `~/.openprx` default state directory, and `OPENPRX_*` environment variables for backward compatibility.

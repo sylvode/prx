@@ -486,15 +486,45 @@ pub fn parse_logprobs_fallback_payload(
     })
 }
 
+fn is_demo_or_tier0_model_id(model_id: &str) -> bool {
+    let normalized = model_id.trim().to_ascii_lowercase();
+    normalized == "tensvode-tier0" || normalized.starts_with("demo") || normalized.starts_with("mock")
+}
+
 /// Evaluate a bounded System-1 decision query against a Tensvode `/v1/decisions` endpoint,
-/// falling back gracefully to first-token `logprobs` on `/v1/completions` when the target
-/// endpoint does not implement `/v1/decisions` (`404` / `405` / `501`).
+/// falling back to first-token `logprobs` on `/v1/completions` when the target endpoint does
+/// not implement `/v1/decisions` (`404` / `405` / `501`). Formal evaluation callers must use
+/// [`evaluate_bounded_decision_strict`] or pass `allow_completions_fallback = false`.
 pub async fn evaluate_bounded_decision(
     client: &reqwest::Client,
     endpoint: &str,
     credential: Option<&ResolvedCredential>,
     query: &TensvodeDecisionQuery,
     timeout: Duration,
+) -> Result<TensvodeDecisionResult, TensvodeDecisionError> {
+    evaluate_bounded_decision_with_policy(client, endpoint, credential, query, timeout, true).await
+}
+
+/// Strictly evaluate a bounded System-1 decision query directly against `POST /v1/decisions`.
+/// Never falls back to `/v1/completions` on `404` / `405` / `501`.
+pub async fn evaluate_bounded_decision_strict(
+    client: &reqwest::Client,
+    endpoint: &str,
+    credential: Option<&ResolvedCredential>,
+    query: &TensvodeDecisionQuery,
+    timeout: Duration,
+) -> Result<TensvodeDecisionResult, TensvodeDecisionError> {
+    evaluate_bounded_decision_with_policy(client, endpoint, credential, query, timeout, false).await
+}
+
+/// Evaluate a bounded System-1 decision query with an explicit `/v1/completions` fallback policy.
+pub async fn evaluate_bounded_decision_with_policy(
+    client: &reqwest::Client,
+    endpoint: &str,
+    credential: Option<&ResolvedCredential>,
+    query: &TensvodeDecisionQuery,
+    timeout: Duration,
+    allow_completions_fallback: bool,
 ) -> Result<TensvodeDecisionResult, TensvodeDecisionError> {
     if query.model.trim().is_empty() {
         return Err(TensvodeDecisionError::InvalidQuery(
@@ -552,8 +582,8 @@ pub async fn evaluate_bounded_decision(
         return parse_decisions_payload(&payload, query, &options, elapsed_ms);
     }
 
-    // Graceful fallback to first-token logprobs for generic OpenAI-compatible deciders.
-    if !matches!(status, 404 | 405 | 501) {
+    // Graceful fallback to first-token logprobs only when explicitly allowed by policy.
+    if !allow_completions_fallback || !matches!(status, 404 | 405 | 501) {
         return Err(TensvodeDecisionError::HttpStatus { status });
     }
 
@@ -673,28 +703,51 @@ pub fn decode_system_one_response(
     })
 }
 
+/// Strictly decode a Tensvode `/v1/decisions` response, requiring an explicit non-demo model
+/// identifier and `provider_request_id` in addition to exact probability cardinality matching.
+pub fn decode_system_one_response_strict(
+    request: &DecisionRequest,
+    codec: &SystemOneCodec<'_>,
+    body: &[u8],
+    envelope: ResponseEnvelope<'_>,
+) -> Result<DecisionResponse, DecisionError> {
+    if envelope.provider_request_id.is_none_or(|s| s.trim().is_empty()) {
+        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+    }
+    let decoded = decode_system_one_response(request, codec, body, envelope)?;
+    if is_demo_or_tier0_model_id(&decoded.resolved_model) {
+        return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+    }
+    Ok(decoded)
+}
+
 fn project_probs_to_question(
     question: &DecisionQuestion,
     probs: &[f64],
     p_positive: f64,
 ) -> Result<DecisionAnswer, DecisionError> {
     match question {
-        DecisionQuestion::Noul { .. } => Ok(DecisionAnswer::Noul(NoulAnswer {
-            probability_true: Probability::new(p_positive)?,
-        })),
+        DecisionQuestion::Noul { .. } => {
+            if probs.len() != 2 {
+                return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+            }
+            Ok(DecisionAnswer::Noul(NoulAnswer {
+                probability_true: Probability::new(p_positive)?,
+            }))
+        }
         DecisionQuestion::Choice { criteria, .. } => {
             let mut map = BTreeMap::new();
             let count = criteria.len();
-            let mut weights: Vec<f64> = if probs.len() == count {
-                probs.to_vec()
-            } else {
-                vec![1.0 / (count as f64); count]
-            };
+            if count == 0 || probs.len() != count {
+                return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+            }
+            let mut weights: Vec<f64> = probs.to_vec();
             let total: f64 = weights.iter().sum();
-            if total > 0.0 {
-                for w in &mut weights {
-                    *w /= total;
-                }
+            if !total.is_finite() || total <= 0.0 {
+                return Err(DecisionError::InvalidResponse(ValidationRule::ProbabilitySum));
+            }
+            for w in &mut weights {
+                *w /= total;
             }
             let mut best_opt = None;
             let mut best_p = -1.0_f64;
@@ -715,16 +768,16 @@ fn project_probs_to_question(
         }
         DecisionQuestion::Score { levels, .. } => {
             let count = levels.len();
-            let mut weights = if probs.len() == count {
-                probs.to_vec()
-            } else {
-                vec![1.0 / (count as f64); count]
-            };
+            if count == 0 || probs.len() != count {
+                return Err(DecisionError::InvalidResponse(ValidationRule::Malformed));
+            }
+            let mut weights = probs.to_vec();
             let total: f64 = weights.iter().sum();
-            if total > 0.0 {
-                for w in &mut weights {
-                    *w /= total;
-                }
+            if !total.is_finite() || total <= 0.0 {
+                return Err(DecisionError::InvalidResponse(ValidationRule::ProbabilitySum));
+            }
+            for w in &mut weights {
+                *w /= total;
             }
             let mut distribution = Vec::with_capacity(count);
             let mut expected = 0.0_f64;
@@ -1116,5 +1169,161 @@ mod tests {
         );
 
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn strict_decision_forbids_completions_fallback_and_uniform_fabrication() {
+        // 1. Strict decision endpoint MUST fail with HTTP 404 instead of falling back to /v1/completions.
+        let (port, handle) = spawn_server(MockDecisionServer {
+            decisions_status: StatusCode::NOT_FOUND,
+            decisions_payload: json!({"error": "not implemented"}),
+            completions_payload: json!({
+                "id": "cmpl-fb",
+                "model": "generic-openai-compat",
+                "choices": [{
+                    "index": 0,
+                    "text": "A",
+                    "logprobs": { "top_logprobs": [{ "A": -0.05, "B": -3.0 }] }
+                }]
+            }),
+            required_bearer: None,
+        })
+        .await;
+        let client = loopback_decision_client();
+        let endpoint = format!("http://127.0.0.1:{port}/v1");
+        let query = TensvodeDecisionQuery {
+            model: "ink-s23".to_owned(),
+            query_kind: BoundedDecisionQueryKind::ForMe,
+            prompt: "strict decision check".to_owned(),
+            options: vec!["for_me".to_owned(), "ignore".to_owned()],
+            act_min_confidence: 0.5,
+            state: None,
+        };
+        let err = evaluate_bounded_decision_strict(&client, &endpoint, None, &query, Duration::from_secs(5))
+            .await
+            .expect_err("strict decision mode must reject 404 without /v1/completions fallback");
+        assert_eq!(err, TensvodeDecisionError::HttpStatus { status: 404 });
+        handle.abort();
+
+        // 2. Choice question with mismatched probs length MUST fail closed (zero uniform 1/count fabrication!).
+        let workspace = tempfile::tempdir().unwrap();
+        let key = DecisionKey::load_or_create(workspace.path()).unwrap();
+        let mut criteria = BTreeMap::new();
+        criteria.insert(
+            crate::decision_engine::prediction::protocol::OptionId::code("opt_a"),
+            StructuredValue::try_from(json!("Option A")).unwrap(),
+        );
+        criteria.insert(
+            crate::decision_engine::prediction::protocol::OptionId::code("opt_b"),
+            StructuredValue::try_from(json!("Option B")).unwrap(),
+        );
+        criteria.insert(
+            crate::decision_engine::prediction::protocol::OptionId::code("opt_c"),
+            StructuredValue::try_from(json!("Option C")).unwrap(),
+        );
+        let mut questions = BTreeMap::new();
+        questions.insert(
+            QuestionId::global(GlobalQuestion::EvidenceSufficient),
+            DecisionQuestion::Choice {
+                instructions: StructuredValue::try_from(json!("Pick best option")).unwrap(),
+                criteria,
+            },
+        );
+        let req = DecisionRequest::seal(
+            RequestParts {
+                state: StructuredValue::try_from(json!({"goal": "choose"})).unwrap(),
+                questions,
+                model: Some("ink-s23".to_owned()),
+                state_fingerprint: "s".to_owned(),
+                candidate_set_hash: "c".to_owned(),
+                policy_version: Arc::from("p"),
+                catalog_generation: "g".to_owned(),
+                omitted_questions: Vec::new(),
+                approval_pending: false,
+            },
+            &key,
+            Instant::now() + Duration::from_secs(30),
+            &RequestLimits::default(),
+        )
+        .unwrap();
+        let codec = SystemOneCodec::new(&req, &key).unwrap();
+        // Server returns 2 probs for a 3-choice question -> MUST fail closed!
+        let bad_len_body = serde_json::to_vec(&json!({
+            "model": "ink-s23",
+            "probs": [0.6, 0.4],
+            "confidence": 0.6,
+            "should_abstain": false
+        }))
+        .unwrap();
+        assert!(
+            decode_system_one_response(
+                &req,
+                &codec,
+                &bad_len_body,
+                ResponseEnvelope {
+                    backend: NAME,
+                    provider_request_id: Some("tv-req-2"),
+                    elapsed_ms: 1,
+                },
+            )
+            .is_err(),
+            "mismatched probs length must never fabricate uniform 1/count probabilities"
+        );
+
+        // 3. decode_system_one_response_strict rejects missing provider_request_id and demo models.
+        let valid_3_body = serde_json::to_vec(&json!({
+            "model": "ink-s23",
+            "probs": [0.7, 0.2, 0.1],
+            "confidence": 0.7,
+            "should_abstain": false
+        }))
+        .unwrap();
+        assert!(
+            decode_system_one_response_strict(
+                &req,
+                &codec,
+                &valid_3_body,
+                ResponseEnvelope {
+                    backend: NAME,
+                    provider_request_id: None,
+                    elapsed_ms: 1,
+                },
+            )
+            .is_err(),
+            "strict decode must require provider_request_id"
+        );
+        let demo_body = serde_json::to_vec(&json!({
+            "model": "tensvode-tier0",
+            "probs": [0.7, 0.2, 0.1],
+            "confidence": 0.7,
+            "should_abstain": false
+        }))
+        .unwrap();
+        assert!(
+            decode_system_one_response_strict(
+                &req,
+                &codec,
+                &demo_body,
+                ResponseEnvelope {
+                    backend: NAME,
+                    provider_request_id: Some("tv-req-3"),
+                    elapsed_ms: 1,
+                },
+            )
+            .is_err(),
+            "strict decode must reject demo/tier0 model"
+        );
+        let ok = decode_system_one_response_strict(
+            &req,
+            &codec,
+            &valid_3_body,
+            ResponseEnvelope {
+                backend: NAME,
+                provider_request_id: Some("tv-req-4"),
+                elapsed_ms: 1,
+            },
+        )
+        .expect("exact 3-option probs with request_id and real model pass");
+        assert_eq!(ok.resolved_model, "ink-s23");
     }
 }

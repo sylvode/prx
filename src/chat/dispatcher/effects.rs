@@ -116,6 +116,7 @@ pub struct PersistenceDeps {
 /// dispatcher task injects `redraw_tx` through the Arc returned by `redraw_handle()`, solving the ordering problem.
 pub struct EffectExecutor {
     cleanup_owner: Option<Arc<crate::runtime::turn_cleanup::CleanupTracker>>,
+    tv_eval_session: Option<Arc<crate::providers::tensvode_strict::StrictTvEvalSession>>,
     /// Persistence dependencies. `None` only for the test shadow executor.
     persistence: Option<PersistenceDeps>,
     /// Real business dependencies. `None` for the persistence-only (non-TUI)
@@ -152,6 +153,7 @@ impl EffectExecutor {
     pub fn new_shadow() -> Self {
         Self {
             cleanup_owner: None,
+            tv_eval_session: None,
             persistence: None,
             deps: None,
             publisher: None,
@@ -171,6 +173,7 @@ impl EffectExecutor {
     pub fn new_persistence_only(persistence: PersistenceDeps) -> Self {
         Self {
             cleanup_owner: None,
+            tv_eval_session: None,
             persistence: Some(persistence),
             deps: None,
             publisher: None,
@@ -188,6 +191,7 @@ impl EffectExecutor {
         let provider_slot = Some(ProviderSlot::new(Arc::clone(&deps.provider)));
         Self {
             cleanup_owner: None,
+            tv_eval_session: None,
             persistence: Some(deps.persistence.clone()),
             deps: Some(deps),
             publisher: None,
@@ -218,6 +222,15 @@ impl EffectExecutor {
     #[cfg(feature = "terminal-tui")]
     pub(crate) fn with_cleanup_owner(mut self, owner: Arc<crate::runtime::turn_cleanup::CleanupTracker>) -> Self {
         self.cleanup_owner = Some(owner);
+        self
+    }
+
+    #[cfg(feature = "terminal-tui")]
+    pub(crate) fn with_tv_eval_session(
+        mut self,
+        session: Option<Arc<crate::providers::tensvode_strict::StrictTvEvalSession>>,
+    ) -> Self {
+        self.tv_eval_session = session;
         self
     }
 
@@ -572,6 +585,7 @@ impl EffectExecutor {
                     provider_turn_task_id.map(|_| next_provider_turn_execution_lease_id());
                 // Task locals do not cross spawn; carry the chat owner's tracker.
                 let cleanup_owner = self.cleanup_owner.clone();
+                let tv_eval_session = self.tv_eval_session.clone();
                 let supervised_draft_id = draft_id.clone();
                 let supervisor_action_tx = action_tx.clone();
                 let provider_task_handle = tokio::spawn(async move {
@@ -676,10 +690,11 @@ impl EffectExecutor {
                             "provider turn worker task exited"
                         );
                     });
+                    let scoped_work = crate::providers::tensvode_strict::scope_tv_eval_session(tv_eval_session, work);
                     if let Some(owner) = cleanup_owner {
-                        owner.scope(work).await;
+                        owner.scope(scoped_work).await;
                     } else {
-                        work.await;
+                        scoped_work.await;
                     }
                 });
                 let lease = match (

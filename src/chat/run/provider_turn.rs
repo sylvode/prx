@@ -71,6 +71,9 @@
         // scope, assistant event). No parent_run_id is set (turns are not a spawn
         // lineage; session relation is via chat_session_key).
         let turn_run_id = uuid::Uuid::new_v4().to_string();
+        if let Some(ref eval) = eval_session {
+            eval.begin_turn(Some(&chat_session_key), &turn_run_id);
+        }
         let current_provider_binding = provider_binding.as_ref()
             .ok_or_else(|| anyhow::anyhow!("chat provider binding is missing"))?;
         current_provider_binding.verify(&current_generation, &provider, provider_name, model_name)?;
@@ -961,6 +964,12 @@
                     if let Err(e) = terminal.finalize_draft("user", &d_id, &final_text).await {
                         tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "Redux driver: finalize_draft failed");
                     }
+                    if one_shot.is_none()
+                        && let Some(ref eval) = eval_session
+                    {
+                        eval.note_terminal_visible_text(&final_text);
+                        eval.record_turn_summary(Some(&final_text), "completed", None, None);
+                    }
                     let terminal_usage = match finalize_chat_success_turn(
                         chat_turn_binding.as_deref(),
                         &memory_fabric,
@@ -1061,6 +1070,11 @@
                     }
                     if plain_mode {
                         plain_mode_turn_failed = true;
+                    }
+                    if one_shot.is_none()
+                        && let Some(ref eval) = eval_session
+                    {
+                        eval.record_turn_summary(None, "failed", None, Some(&err));
                     }
                     surface_turn_elapsed_message(
                         &chat_dispatcher,
@@ -1330,6 +1344,11 @@
                     }
                     if plain_mode {
                         plain_mode_turn_failed = true;
+                    }
+                    if one_shot.is_none()
+                        && let Some(ref eval) = eval_session
+                    {
+                        eval.record_turn_summary(None, "failed", None, Some(&err_text));
                     }
                     // Phase E (5a-4): same dual_write_guard reasoning as the timeout branch.
                     if !dual_write_guard.is_active() {
@@ -1780,6 +1799,12 @@
             // No draft was created — send as a complete message with highlighting.
             let rendered = render_response(display_response);
             let _ = terminal.send(&SendMessage::new(rendered, "user")).await;
+        }
+        if one_shot.is_none()
+            && let Some(ref eval) = eval_session
+        {
+            eval.note_terminal_visible_text(display_response);
+            eval.record_turn_summary(Some(display_response), "completed", None, None);
         }
 
         // P0-1 fix: in Both/Redux mode the old path is gated by dual_write_guard.

@@ -89,6 +89,8 @@ pub struct ChatRunner {
     pub transcript: Option<String>,
     /// `--last-run`: only the newest run of the `--transcript` session.
     pub last_run: bool,
+    /// Strict Tensvode evaluation manifest, receipt output path, and case label.
+    pub eval: openprx::providers::tensvode_strict::ChatEvaluationOptions,
 }
 
 #[async_trait::async_trait]
@@ -142,6 +144,7 @@ impl ChatRunner {
                     save: me.save,
                     session: me.session.or_else(|| me.continue_last.then(|| "last".to_string())),
                     detach: me.detach,
+                    eval: me.eval,
                 },
                 shutdown,
             )
@@ -172,7 +175,7 @@ impl ChatRunner {
         }
         let mut session = me.session.or_else(|| me.continue_last.then(|| "last".to_string()));
         loop {
-            let result = chat::run(
+            let result = chat::run_with_eval(
                 me.config.clone(),
                 me.provider.clone(),
                 me.model.clone(),
@@ -181,6 +184,7 @@ impl ChatRunner {
                 session.clone(),
                 me.list_sessions,
                 shutdown.child_token(),
+                me.eval.clone(),
             )
             .await;
             match result {
@@ -400,6 +404,9 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             transcript,
             last_run,
             workdir: _,
+            require_tv_manifest,
+            receipt_out,
+            evaluation_case,
         } => {
             // D5/D9 (A6): drive via ModeRunner with the dispatch root token. chat
             // is *not* whitelisted for a dispatch signal task — its internal
@@ -422,6 +429,11 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
                 detach,
                 transcript,
                 last_run,
+                eval: openprx::providers::tensvode_strict::ChatEvaluationOptions {
+                    require_tv_manifest,
+                    receipt_out,
+                    evaluation_case,
+                },
             })
             .run(root_shutdown.clone())
             .await
@@ -897,6 +909,9 @@ mod tests {
             transcript: None,
             last_run: false,
             workdir: None,
+            require_tv_manifest: None,
+            receipt_out: None,
+            evaluation_case: None,
         }
     }
 
@@ -920,6 +935,9 @@ mod tests {
             transcript: None,
             last_run: false,
             workdir: None,
+            require_tv_manifest: None,
+            receipt_out: None,
+            evaluation_case: None,
         }));
     }
 

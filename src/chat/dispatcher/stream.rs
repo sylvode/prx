@@ -109,6 +109,9 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
         let action = match event {
             crate::agent::turn_contracts::ToolLoopEvent::TextDelta(delta) => {
                 *self.round_reasoning_base.lock() = self.reasoning.lock().len();
+                if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session() {
+                    eval.note_terminal_visible_text(&delta);
+                }
                 Action::StreamChunkReceived {
                     draft_id: self.draft_id.clone(),
                     delta,

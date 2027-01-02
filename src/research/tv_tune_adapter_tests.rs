@@ -11,11 +11,13 @@ use tempfile::tempdir;
 use crate::config::Config;
 
 use super::tv_tune_adapter::{
-    ShellTvTuneExecutor, TV_TUNE_ADAPTER_SCHEMA_V1, TV_TUNE_BASELINE_CONTEXT_TOKENS, TV_TUNE_EVENT_SCHEMA_V1,
-    TvCandidateProposal, TvTuneAdapter, TvTuneCommandSpec, TvTuneCompareRequest, TvTuneError, TvTuneEventV1,
-    TvTuneExecOutput, TvTuneExecutor, TvTuneExportRequest, TvTuneGovernancePolicy, TvTuneInspectRequest,
-    TvTuneOperation, TvTuneSessionCheckpoint, TvTuneStatusRequest, TvTuneSubmitRequest, load_tune_event_ledger,
-    tv_tune_operation_manifest,
+    ShellTvTuneExecutor, TV_TUNE_ADAPTER_SCHEMA_V1, TV_TUNE_ADAPTER_SCHEMA_V2, TV_TUNE_BASELINE_CONTEXT_TOKENS,
+    TV_TUNE_EVENT_SCHEMA_V1, TV_TUNE_PRX_EVENT_SCHEMA_V2, TvCandidateProposal, TvTuneAdapter, TvTuneCommandSpec,
+    TvTuneCompareRequest, TvTuneError, TvTuneEventV1, TvTuneEventVersioned, TvTuneExecOutput, TvTuneExecutionMode,
+    TvTuneExecutor, TvTuneExportRequest, TvTuneGovernancePolicy, TvTuneInspectRequest, TvTuneLiveExecutionPermit,
+    TvTuneOperation, TvTuneProbe1mRequest, TvTunePrxEventV2, TvTuneSessionCheckpoint, TvTuneStatusRequest,
+    TvTuneSubmitRequest, TvTuneTransferRequest, load_tune_event_ledger, parse_tv_tune_event_versioned,
+    tv_tune_operation_manifest, tv_tune_operation_manifest_v2,
 };
 
 #[derive(Clone, Default)]
@@ -222,6 +224,7 @@ async fn tv_tune_all_seven_bounded_operations_and_disconnect_durability() {
             attempts_to_modify_acceptance_rules: false,
             requests_auto_release: false,
             auto_activate: false,
+            requests_blind_set_access: false,
             context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
         })
         .expect("test: propose");
@@ -244,7 +247,9 @@ async fn tv_tune_all_seven_bounded_operations_and_disconnect_durability() {
             auto_activate: false,
             attempts_to_modify_acceptance_rules: false,
             requests_auto_release: false,
+            requests_blind_set_access: false,
             context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+            live_permit: None,
         })
         .await
         .expect("test: submit");
@@ -417,6 +422,7 @@ async fn tv_tune_negative_controls_forbid_rule_mutation_auto_activate_and_low_co
         attempts_to_modify_acceptance_rules: false,
         requests_auto_release: false,
         auto_activate: false,
+        requests_blind_set_access: false,
         context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
     };
     adapter.propose(&valid_prop).expect("test: accept first proposal");
@@ -486,7 +492,9 @@ async fn tv_tune_negative_controls_forbid_rule_mutation_auto_activate_and_low_co
         auto_activate: false,
         attempts_to_modify_acceptance_rules: false,
         requests_auto_release: false,
+        requests_blind_set_access: false,
         context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+        live_permit: None,
     };
 
     let mut s_auto = base_submit.clone();
@@ -810,6 +818,7 @@ async fn live_tensvode_binary_tune_and_math_contract_with_negative_controls() {
             attempts_to_modify_acceptance_rules: false,
             requests_auto_release: false,
             auto_activate: false,
+            requests_blind_set_access: false,
             context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
         })
         .expect("test: propose cand_a");
@@ -828,7 +837,9 @@ async fn live_tensvode_binary_tune_and_math_contract_with_negative_controls() {
             auto_activate: false,
             attempts_to_modify_acceptance_rules: false,
             requests_auto_release: false,
+            requests_blind_set_access: false,
             context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+            live_permit: None,
         })
         .await
         .expect("test: real tv bench tune run --mode resident --offline");
@@ -931,7 +942,9 @@ async fn live_tensvode_binary_tune_and_math_contract_with_negative_controls() {
             auto_activate: false,
             attempts_to_modify_acceptance_rules: false,
             requests_auto_release: false,
+            requests_blind_set_access: false,
             context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+            live_permit: None,
         })
         .await
         .expect_err("test: unproposed candidate must fail closed");
@@ -1038,4 +1051,288 @@ async fn live_tensvode_binary_tune_and_math_contract_with_negative_controls() {
         .expect("test: reload durable checkpoint");
     assert_eq!(reloaded.checkpoint().checkpoint_count, 3);
     assert!(reloaded.checkpoint().cancelled);
+}
+
+#[test]
+fn tv_tune_v2_event_schema_and_legacy_v1_parser() {
+    let manifest_v2 = tv_tune_operation_manifest_v2();
+    assert_eq!(
+        manifest_v2.get("schema").and_then(Value::as_str),
+        Some(TV_TUNE_ADAPTER_SCHEMA_V2)
+    );
+    assert_eq!(
+        manifest_v2.get("event_schema").and_then(Value::as_str),
+        Some(TV_TUNE_PRX_EVENT_SCHEMA_V2)
+    );
+    assert_eq!(
+        manifest_v2
+            .get("operations")
+            .and_then(Value::as_array)
+            .expect("ops")
+            .len(),
+        9
+    );
+
+    let v2_validated = json!({
+        "schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
+        "event_seq": 1,
+        "experiment_id": "exp_v2",
+        "operation": "tune.submit",
+        "execution_mode": "validated_only",
+        "candidate_id": "c1",
+        "candidate_digest": "sha256_c1",
+        "checkpoint_persisted": true,
+        "status": "validated_only",
+        "detail": "offline check",
+        "is_gpu_execution_receipt": false
+    });
+    let parsed_v2 = parse_tv_tune_event_versioned(&v2_validated.to_string()).expect("parse v2 validated_only");
+    assert!(!parsed_v2.is_gpu_execution_receipt());
+    assert!(matches!(
+        parsed_v2,
+        TvTuneEventVersioned::V2(TvTunePrxEventV2 {
+            execution_mode: TvTuneExecutionMode::ValidatedOnly,
+            ..
+        })
+    ));
+
+    let v2_live = json!({
+        "schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
+        "event_seq": 2,
+        "experiment_id": "exp_v2",
+        "operation": "tune.submit",
+        "execution_mode": "bounded_live_submit",
+        "candidate_id": "c1",
+        "candidate_digest": "sha256_c1",
+        "checkpoint_persisted": true,
+        "status": "bounded_live_submit",
+        "detail": "permitted live run",
+        "permit_id": "permit-001",
+        "is_gpu_execution_receipt": false
+    });
+    let parsed_live = parse_tv_tune_event_versioned(&v2_live.to_string()).expect("parse v2 bounded_live_submit");
+    assert!(!parsed_live.is_gpu_execution_receipt());
+    assert!(matches!(
+        parsed_live,
+        TvTuneEventVersioned::V2(TvTunePrxEventV2 {
+            execution_mode: TvTuneExecutionMode::LiveExecuted,
+            ..
+        })
+    ));
+
+    // Legacy v1 event still parses cleanly.
+    let v1_json = json!({
+        "schema": TV_TUNE_EVENT_SCHEMA_V1,
+        "event_seq": 1,
+        "experiment_id": "exp_v1",
+        "operation": "tune.propose",
+        "candidate_id": "c1",
+        "candidate_digest": "sha256_c1",
+        "checkpoint_persisted": true,
+        "status": "accepted",
+        "detail": "legacy"
+    });
+    assert!(matches!(
+        parse_tv_tune_event_versioned(&v1_json.to_string()).expect("parse v1"),
+        TvTuneEventVersioned::V1(_)
+    ));
+
+    // Control-plane event claiming is_gpu_execution_receipt=true MUST fail closed.
+    let mut forged_gpu = v2_live.clone();
+    forged_gpu
+        .as_object_mut()
+        .expect("obj")
+        .insert("is_gpu_execution_receipt".to_owned(), json!(true));
+    assert!(parse_tv_tune_event_versioned(&forged_gpu.to_string()).is_err());
+
+    // Live submit event missing permit_id MUST fail closed.
+    let mut missing_permit = v2_live;
+    missing_permit.as_object_mut().expect("obj").remove("permit_id");
+    assert!(parse_tv_tune_event_versioned(&missing_permit.to_string()).is_err());
+
+    // Unknown schema MUST fail closed.
+    let unknown_schema = json!({"schema": "tv.tune.event.v99"});
+    assert!(parse_tv_tune_event_versioned(&unknown_schema.to_string()).is_err());
+}
+
+#[tokio::test]
+async fn tv_tune_bounded_live_submit_probe_1m_transfer_and_blind_set_controls() {
+    let dir = tempdir().expect("tempdir");
+    let executor = RecordingExecutor::default()
+        .with_response(
+            TvTuneOperation::Submit,
+            ok_json_output(&json!({
+                "trial_id": "live_001",
+                "auto_activate": false,
+                "production_authorized": false,
+                "baseline_context_tokens": TV_TUNE_BASELINE_CONTEXT_TOKENS
+            })),
+        )
+        .with_response(
+            TvTuneOperation::Probe1m,
+            ok_json_output(&json!({
+                "baseline_context_tokens": TV_TUNE_BASELINE_CONTEXT_TOKENS,
+                "probe_ok": true
+            })),
+        )
+        .with_response(
+            TvTuneOperation::Transfer,
+            ok_json_output(&json!({
+                "schema": "tv.tune.transfer.v1",
+                "production_authorized": false,
+                "auto_activate": false
+            })),
+        );
+
+    let mut adapter = TvTuneAdapter::create(
+        dir.path(),
+        "exp_p3_v2",
+        4,
+        TvTuneGovernancePolicy::strict(),
+        executor.clone(),
+    )
+    .expect("create");
+
+    // Blind-set access rejected on propose before any checkpoint mutation.
+    let blind_prop = TvCandidateProposal {
+        candidate_id: "c_blind".to_owned(),
+        candidate_digest: "dig_blind".to_owned(),
+        attempts_to_modify_acceptance_rules: false,
+        requests_auto_release: false,
+        auto_activate: false,
+        requests_blind_set_access: true,
+        context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
+    };
+    assert_eq!(adapter.propose(&blind_prop), Err(TvTuneError::BlindSetAccessForbidden));
+
+    adapter
+        .propose(&TvCandidateProposal {
+            candidate_id: "c_live".to_owned(),
+            candidate_digest: "dig_live".to_owned(),
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            auto_activate: false,
+            requests_blind_set_access: false,
+            context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
+        })
+        .expect("propose valid");
+
+    let valid_permit = TvTuneLiveExecutionPermit {
+        experiment_permit_id: "permit-p3-01".to_owned(),
+        device_group_lease: "metal-m2max:0".to_owned(),
+        max_wall_secs: 300,
+        max_trials: 4,
+        max_memory_mib: 24_576,
+        allow_blind_set_access: false,
+        auto_activate: false,
+        production_authorized: false,
+    };
+
+    // Over-budget or blind-set permit rejected with zero executor invocations.
+    let mut over_budget = valid_permit.clone();
+    over_budget.max_trials = 1;
+    let err = adapter
+        .submit(&TvTuneSubmitRequest {
+            candidate_id: "c_live".to_owned(),
+            candidate_digest: "dig_live".to_owned(),
+            plan_path: "plans/live.json".to_owned(),
+            device_group_lease: "metal-m2max:0".to_owned(),
+            max_wall_secs: 120,
+            max_trials: 2,
+            mode: "resident".to_owned(),
+            offline: false,
+            auto_activate: false,
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            requests_blind_set_access: false,
+            context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+            live_permit: Some(over_budget),
+        })
+        .await
+        .expect_err("over-budget live submit must fail closed");
+    assert!(matches!(err, TvTuneError::InvalidConfig { .. }));
+
+    let mut blind_permit = valid_permit.clone();
+    blind_permit.allow_blind_set_access = true;
+    assert_eq!(
+        adapter
+            .submit(&TvTuneSubmitRequest {
+                candidate_id: "c_live".to_owned(),
+                candidate_digest: "dig_live".to_owned(),
+                plan_path: "plans/live.json".to_owned(),
+                device_group_lease: "metal-m2max:0".to_owned(),
+                max_wall_secs: 120,
+                max_trials: 2,
+                mode: "resident".to_owned(),
+                offline: false,
+                auto_activate: false,
+                attempts_to_modify_acceptance_rules: false,
+                requests_auto_release: false,
+                requests_blind_set_access: false,
+                context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+                live_permit: Some(blind_permit),
+            })
+            .await,
+        Err(TvTuneError::BlindSetAccessForbidden)
+    );
+    assert_eq!(executor.calls(), Vec::<TvTuneCommandSpec>::new());
+
+    // Valid permitted live submit invokes `tv bench tune run --plan ... --mode resident` WITHOUT `--offline`.
+    let live_rcpt = adapter
+        .submit(&TvTuneSubmitRequest {
+            candidate_id: "c_live".to_owned(),
+            candidate_digest: "dig_live".to_owned(),
+            plan_path: "plans/live.json".to_owned(),
+            device_group_lease: "metal-m2max:0".to_owned(),
+            max_wall_secs: 120,
+            max_trials: 2,
+            mode: "resident".to_owned(),
+            offline: false,
+            auto_activate: false,
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            requests_blind_set_access: false,
+            context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+            live_permit: Some(valid_permit),
+        })
+        .await
+        .expect("permitted bounded_live_submit succeeds");
+    assert_eq!(live_rcpt.execution_mode, TvTuneExecutionMode::LiveExecuted);
+    assert_eq!(live_rcpt.v2_event.schema, TV_TUNE_PRX_EVENT_SCHEMA_V2);
+    assert_eq!(live_rcpt.v2_event.permit_id.as_deref(), Some("permit-p3-01"));
+    assert!(!live_rcpt.v2_event.is_gpu_execution_receipt);
+    let submit_call = executor.calls().pop().expect("recorded submit call");
+    assert!(
+        !submit_call.argv.iter().any(|arg| arg == "--offline"),
+        "bounded_live_submit must omit --offline: {:?}",
+        submit_call.argv
+    );
+
+    // tune.probe_1m enforces 1M baseline and tune.transfer runs read-only.
+    assert!(matches!(
+        adapter
+            .probe_1m(&TvTuneProbe1mRequest {
+                run_dir: "runs/exp".to_owned(),
+                context_tokens: 32_768,
+            })
+            .await,
+        Err(TvTuneError::ContextBaselineViolation { .. })
+    ));
+    let p1m = adapter
+        .probe_1m(&TvTuneProbe1mRequest {
+            run_dir: "runs/exp".to_owned(),
+            context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+        })
+        .await
+        .expect("probe_1m passes");
+    assert_eq!(p1m.baseline_context_tokens, TV_TUNE_BASELINE_CONTEXT_TOKENS);
+
+    let tr = adapter
+        .transfer(&TvTuneTransferRequest {
+            run_dir: "runs/exp".to_owned(),
+            pair: "base,c_live".to_owned(),
+        })
+        .await
+        .expect("transfer passes");
+    assert_eq!(tr.pair, "base,c_live");
 }

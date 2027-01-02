@@ -7,11 +7,17 @@ use super::wire::{
 };
 use super::{MAX_STREAMED_TOOL_CALL_INDEX, STREAM_DECODER_LABEL};
 use crate::providers::liveness;
+use crate::providers::tensvode_strict::{
+    ActiveAttemptContext, MonotonicClockRecord, ObservedTvHeaders, StrictTvEvalSession, has_visible_character,
+    header_tv_request_id_from_headers, validate_strict_tool_calls,
+};
 use crate::providers::traits::{
-    ChatMessage, StreamChunk, StreamError, StreamResult, ToolCallChunk, ToolCallChunkStatus,
+    ChatMessage, StreamChunk, StreamError, StreamResult, ToolCall as ProviderToolCall, ToolCallChunk,
+    ToolCallChunkStatus,
 };
 use crate::providers::utf8_stream::SseTextDecoder;
 use futures_util::{StreamExt, stream};
+use std::sync::Arc;
 
 /// Buffered state for a single in-flight tool call across SSE chunks.
 ///
@@ -81,13 +87,22 @@ pub(super) fn parse_sse_line(line: &str) -> StreamResult<Option<SseEvent>> {
         .id
         .as_deref()
         .and_then(crate::llm::route_decision::sanitize_provider_response_id);
+    let model = chunk
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(ToOwned::to_owned);
     let usage = chunk.usage.and_then(OpenAiCompatibleUsage::into_reported);
     let Some(choice) = chunk.choices.into_iter().next() else {
-        return Ok((usage.is_some() || response_id.is_some()).then_some(SseEvent {
-            usage,
-            response_id,
-            ..SseEvent::default()
-        }));
+        return Ok(
+            (usage.is_some() || response_id.is_some() || model.is_some()).then_some(SseEvent {
+                usage,
+                response_id,
+                model,
+                ..SseEvent::default()
+            }),
+        );
     };
 
     let content = choice.delta.content.filter(|c| !c.is_empty());
@@ -102,6 +117,7 @@ pub(super) fn parse_sse_line(line: &str) -> StreamResult<Option<SseEvent>> {
         finish_reason,
         usage,
         response_id,
+        model,
         done_sentinel: false,
     };
 
@@ -132,9 +148,18 @@ pub(super) fn parse_sse_line(line: &str) -> StreamResult<Option<SseEvent>> {
 /// The buffer is indexed by the server-supplied `index`, so an index above
 /// [`MAX_STREAMED_TOOL_CALL_INDEX`] is refused as malformed SSE instead of
 /// growing the buffer to whatever the upstream names.
+#[cfg(test)]
 pub(super) fn apply_tool_call_deltas(
     buf: &mut Vec<ToolCallBuffer>,
     deltas: Vec<StreamSseToolCall>,
+) -> StreamResult<Vec<ToolCallChunk>> {
+    apply_tool_call_deltas_with_mode(buf, deltas, false)
+}
+
+pub(super) fn apply_tool_call_deltas_with_mode(
+    buf: &mut Vec<ToolCallBuffer>,
+    deltas: Vec<StreamSseToolCall>,
+    strict: bool,
 ) -> StreamResult<Vec<ToolCallChunk>> {
     let mut streaming = Vec::with_capacity(deltas.len());
 
@@ -156,8 +181,15 @@ pub(super) fn apply_tool_call_deltas(
 
         let mut saw_open_signal = false;
         if let Some(id) = delta.id {
-            if !id.is_empty() {
-                entry.id = id;
+            let trimmed_id = id.trim();
+            if !trimmed_id.is_empty() {
+                if strict && !entry.id.is_empty() && entry.id != trimmed_id {
+                    return Err(StreamError::Provider(format!(
+                        "strict Tensvode stream changed tool_call id at index {slot} from '{}' to '{trimmed_id}'",
+                        entry.id
+                    )));
+                }
+                entry.id = if strict { trimmed_id.to_owned() } else { id };
                 saw_open_signal = true;
             }
         }
@@ -190,6 +222,11 @@ pub(super) fn apply_tool_call_deltas(
         }
 
         if entry.id.is_empty() {
+            if strict {
+                // In strict Tensvode evaluation mode, never fabricate synthetic UUIDs for missing IDs.
+                // Hold emission until a server-supplied id arrives (or fail closed at flush).
+                continue;
+            }
             entry.id = uuid::Uuid::new_v4().to_string();
         }
 
@@ -255,22 +292,163 @@ pub(super) fn flush_tool_call_buffer(buf: &[ToolCallBuffer]) -> Vec<ToolCallChun
         .collect()
 }
 
-/// Convert SSE byte stream to text chunks.
-///
-/// **S3 T3-2-D**: in addition to forwarding visible-content and reasoning
-/// deltas, this maintains an index-keyed [`ToolCallBuffer`] across SSE frames
-/// so each `delta.tool_calls[]` fragment is surfaced as an incremental
-/// `Streaming` [`ToolCallChunk`]. When `finish_reason == "tool_calls"` is
-/// observed, the buffer is flushed into a single terminal `tool_call_chunk`
-/// carrying one `Completed` entry per accumulated index.
+/// Flush the tool-call buffer with optional strict validation (no synthetic UUIDs,
+/// unique non-empty server IDs, and valid JSON object arguments).
+pub(super) fn flush_tool_call_buffer_checked(buf: &[ToolCallBuffer], strict: bool) -> StreamResult<Vec<ToolCallChunk>> {
+    if !strict {
+        return Ok(flush_tool_call_buffer(buf));
+    }
+    let mut chunks = Vec::new();
+    let mut provider_calls = Vec::new();
+    for (idx, entry) in buf.iter().enumerate() {
+        if entry.name.trim().is_empty() && entry.id.trim().is_empty() && entry.arguments.trim().is_empty() {
+            continue;
+        }
+        if entry.name.trim().is_empty() {
+            return Err(StreamError::Provider(format!(
+                "strict Tensvode stream tool_call at index {idx} is missing function.name"
+            )));
+        }
+        let id = entry.id.trim();
+        if id.is_empty() {
+            return Err(StreamError::Provider(format!(
+                "strict Tensvode stream tool_call '{}' at index {idx} is missing server-assigned id",
+                entry.name
+            )));
+        }
+        let args = if entry.arguments.trim().is_empty() {
+            "{}".to_owned()
+        } else {
+            entry.arguments.clone()
+        };
+        provider_calls.push(ProviderToolCall {
+            id: id.to_owned(),
+            name: entry.name.trim().to_owned(),
+            arguments: args.clone(),
+        });
+        chunks.push(ToolCallChunk {
+            id: id.to_owned(),
+            name: entry.name.trim().to_owned(),
+            args,
+            index: idx,
+            arguments_delta: None,
+            status: ToolCallChunkStatus::Completed,
+        });
+    }
+    validate_strict_tool_calls(&provider_calls).map_err(|err| StreamError::Provider(err.to_string()))?;
+    Ok(chunks)
+}
+
+/// Track inline `<think>...</think>` state across streamed text chunks so hidden reasoning blocks
+/// never trigger visible-text TTFT clocks.
+struct InlineThinkVisibilityFilter {
+    in_think: bool,
+    carry: String,
+}
+
+impl InlineThinkVisibilityFilter {
+    const fn new() -> Self {
+        Self {
+            in_think: false,
+            carry: String::new(),
+        }
+    }
+
+    fn feed(&mut self, delta: &str) -> String {
+        self.carry.push_str(delta);
+        let mut visible = String::new();
+        loop {
+            if self.in_think {
+                if let Some(end_idx) = self.carry.find("</think>") {
+                    self.carry.drain(..end_idx + "</think>".len());
+                    self.in_think = false;
+                } else {
+                    // Keep only enough tail bytes to match a split `</think>` tag.
+                    let keep = "</think>".len().saturating_sub(1);
+                    if self.carry.len() > keep {
+                        let cut = floor_char_boundary(&self.carry, self.carry.len() - keep);
+                        self.carry.drain(..cut);
+                    }
+                    break;
+                }
+            } else if let Some(start_idx) = self.carry.find("<think>") {
+                if let Some(prefix) = self.carry.get(..start_idx) {
+                    visible.push_str(prefix);
+                }
+                self.carry.drain(..start_idx + "<think>".len());
+                self.in_think = true;
+            } else {
+                // Emit everything except a possible partial `<think>` prefix at the end.
+                let keep = partial_tag_suffix_len(&self.carry, "<think>");
+                let emit_end = self.carry.len().saturating_sub(keep);
+                if emit_end > 0
+                    && let Some(prefix) = self.carry.get(..emit_end)
+                {
+                    visible.push_str(prefix);
+                }
+                if emit_end > 0 {
+                    self.carry.drain(..emit_end);
+                }
+                break;
+            }
+        }
+        visible
+    }
+
+    fn finish(&mut self) -> String {
+        if self.in_think {
+            self.carry.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.carry)
+        }
+    }
+}
+
+const fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn partial_tag_suffix_len(s: &str, tag: &str) -> usize {
+    let max_check = tag.len().saturating_sub(1).min(s.len());
+    for len in (1..=max_check).rev() {
+        let start = s.len() - len;
+        if s.is_char_boundary(start)
+            && let (Some(tail), Some(prefix)) = (s.get(start..), tag.get(..len))
+            && tail == prefix
+        {
+            return len;
+        }
+    }
+    0
+}
+
 pub(crate) fn sse_bytes_to_chunks(
     response: reqwest::Response,
     count_tokens: bool,
+) -> stream::BoxStream<'static, StreamResult<StreamChunk>> {
+    sse_bytes_to_chunks_with_eval(response, count_tokens, None)
+}
+
+/// Convert SSE byte stream to text chunks, optionally recording strict Tensvode evaluation clocks,
+/// verifying stream response identity/tool integrity, and emitting `prx.jsonl` request receipts.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn sse_bytes_to_chunks_with_eval(
+    response: reqwest::Response,
+    count_tokens: bool,
+    eval_ctx: Option<(Arc<StrictTvEvalSession>, ActiveAttemptContext)>,
 ) -> stream::BoxStream<'static, StreamResult<StreamChunk>> {
     // Create a channel to send chunks
     let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
 
     crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
+        let strict_mode = eval_ctx.as_ref().is_some_and(|(s, _)| s.is_strict());
         // Buffer for incomplete lines
         let mut buffer = String::new();
         // Byte-level decoder: HTTP chunk boundaries do not respect UTF-8
@@ -280,25 +458,71 @@ pub(crate) fn sse_bytes_to_chunks(
         let mut saw_sse_event = false;
         let mut saw_non_sse_line = false;
         let mut saw_usage = false;
+        let mut saw_finish_reason = false;
         let mut completion_chars: usize = 0;
         // Per-index tool-call accumulator. Carried across all SSE frames so
         // argument fragments split across multiple `data:` lines aggregate
         // correctly before flush.
         let mut tool_buf: Vec<ToolCallBuffer> = Vec::new();
+        let mut completed_tool_calls: Vec<ProviderToolCall> = Vec::new();
         let mut saw_done = false;
+        let mut clocks = MonotonicClockRecord::default();
+        let mut think_filter = InlineThinkVisibilityFilter::new();
+        let mut visible_accum = String::new();
 
         // Get response body as bytes stream
         match response.error_for_status_ref() {
             Ok(_) => {}
             Err(e) => {
+                if let Some((ref eval, ref attempt)) = eval_ctx {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        "",
+                        clocks,
+                        "protocol_error",
+                        Some("http_error"),
+                        Some(&e.to_string()),
+                    );
+                }
                 let _ = tx.send(Err(StreamError::from(e))).await;
                 return;
             }
         }
 
+        let observed_tv_headers = ObservedTvHeaders::from_header_map(response.headers());
+        let header_tv_req_id = header_tv_request_id_from_headers(response.headers());
         let header_response_id = crate::providers::traits::response_id_from_headers(response.headers());
         let mut stream_response_id: Option<String> = None;
+        let mut stream_model: Option<String> = None;
         let mut bytes_stream = liveness::watch(response, STREAM_DECODER_LABEL, liveness::Framing::Sse);
+
+        macro_rules! record_stream_fail {
+            ($class:expr, $detail:expr) => {
+                if let Some((ref eval, ref attempt)) = eval_ctx {
+                    clocks.response_end_mono_us = Some(eval.elapsed_us());
+                    let srv_id = stream_response_id
+                        .as_deref()
+                        .or(header_tv_req_id.as_deref())
+                        .or(header_response_id.as_deref());
+                    eval.record_request_attempt(
+                        attempt,
+                        stream_model.as_deref(),
+                        srv_id,
+                        Some(observed_tv_headers.clone()),
+                        &completed_tool_calls,
+                        &visible_accum,
+                        clocks.clone(),
+                        "protocol_error",
+                        Some($class),
+                        Some($detail),
+                    );
+                }
+            };
+        }
 
         loop {
             // Stop reading as soon as nobody consumes the stream (the turn
@@ -317,8 +541,9 @@ pub(crate) fn sse_bytes_to_chunks(
                     // Decode bytes into the line buffer, carrying any character
                     // that straddles this chunk and the next.
                     if let Err(e) = decoder.push(&bytes, &mut buffer) {
+                        record_stream_fail!("utf8_decode_error", &e.to_string());
                         let _ = tx.send(Err(e)).await;
-                        break;
+                        return;
                     }
 
                     // Process complete lines. `drain(..=pos)` already removes the
@@ -332,12 +557,21 @@ pub(crate) fn sse_bytes_to_chunks(
                         if !trimmed.is_empty() && !trimmed.starts_with(':') && !trimmed.starts_with("data:") {
                             saw_non_sse_line = true;
                         }
+                        if trimmed.starts_with("data:")
+                            && clocks.first_sse_byte_mono_us.is_none()
+                            && let Some((ref eval, _)) = eval_ctx
+                        {
+                            clocks.first_sse_byte_mono_us = Some(eval.elapsed_us());
+                        }
 
                         match parse_sse_line(&line) {
                             Ok(Some(event)) => {
                                 saw_sse_event = true;
                                 if stream_response_id.is_none() && event.response_id.is_some() {
                                     stream_response_id = event.response_id;
+                                }
+                                if stream_model.is_none() && event.model.is_some() {
+                                    stream_model = event.model;
                                 }
                                 // `[DONE]` carries no payload; nothing else to emit.
                                 if event.done_sentinel {
@@ -355,6 +589,17 @@ pub(crate) fn sse_bytes_to_chunks(
                                 // independently. They are never merged.
                                 if let Some(content) = event.content {
                                     completion_chars = completion_chars.saturating_add(content.chars().count());
+                                    if let Some((ref eval, _)) = eval_ctx {
+                                        let visible_piece = think_filter.feed(&content);
+                                        if !visible_piece.is_empty() {
+                                            visible_accum.push_str(&visible_piece);
+                                            if clocks.first_visible_text_mono_us.is_none()
+                                                && has_visible_character(&visible_piece)
+                                            {
+                                                clocks.first_visible_text_mono_us = Some(eval.elapsed_us());
+                                            }
+                                        }
+                                    }
                                     let mut chunk = StreamChunk::delta(content);
                                     if count_tokens {
                                         chunk = chunk.with_token_estimate();
@@ -374,10 +619,19 @@ pub(crate) fn sse_bytes_to_chunks(
                                     }
                                 }
                                 if !event.tool_call_deltas.is_empty() {
-                                    let streaming = match apply_tool_call_deltas(&mut tool_buf, event.tool_call_deltas)
+                                    if clocks.first_tool_delta_mono_us.is_none()
+                                        && let Some((ref eval, _)) = eval_ctx
                                     {
+                                        clocks.first_tool_delta_mono_us = Some(eval.elapsed_us());
+                                    }
+                                    let streaming = match apply_tool_call_deltas_with_mode(
+                                        &mut tool_buf,
+                                        event.tool_call_deltas,
+                                        strict_mode,
+                                    ) {
                                         Ok(streaming) => streaming,
                                         Err(e) => {
+                                            record_stream_fail!("tool_call_delta_error", &e.to_string());
                                             let _ = tx.send(Err(e)).await;
                                             return;
                                         }
@@ -389,26 +643,24 @@ pub(crate) fn sse_bytes_to_chunks(
                                     }
                                 }
                                 if let Some(finish) = event.finish_reason {
+                                    saw_finish_reason = true;
                                     // Cut by the output cap or a filter while a
                                     // call is buffered: the call is unfinished,
                                     // even if `[DONE]` follows. Never flush it.
                                     if finish == "content_filter" && !tool_buf.is_empty() {
-                                        let _ = tx
-                                            .send(Err(crate::providers::reliable::content_filter_stop(
-                                                "OpenAI-compatible",
-                                                "finish_reason content_filter inside a tool call; it was not run",
-                                            )))
-                                            .await;
+                                        let err = crate::providers::reliable::content_filter_stop(
+                                            "OpenAI-compatible",
+                                            "finish_reason content_filter inside a tool call; it was not run",
+                                        );
+                                        record_stream_fail!("content_filter", &err.to_string());
+                                        let _ = tx.send(Err(err)).await;
                                         return;
                                     }
                                     if finish == "length" && !tool_buf.is_empty() {
-                                        let _ = tx
-                                            .send(Err(StreamError::Provider(
-                                                "OpenAI-compatible stream ended (finish_reason length) inside a tool \
-                                                 call; it was not run"
-                                                    .to_string(),
-                                            )))
-                                            .await;
+                                        let msg = "OpenAI-compatible stream ended (finish_reason length) inside a tool \
+                                                   call; it was not run";
+                                        record_stream_fail!("length_truncation", msg);
+                                        let _ = tx.send(Err(StreamError::Provider(msg.to_string()))).await;
                                         return;
                                     }
                                     // Any other finish with a call that got its
@@ -421,16 +673,33 @@ pub(crate) fn sse_bytes_to_chunks(
                                             .iter()
                                             .any(|entry| !entry.name.is_empty() && entry.arguments.trim().is_empty())
                                     {
-                                        let _ = tx
-                                            .send(Err(StreamError::Provider(format!(
-                                                "OpenAI-compatible stream ended (finish_reason {finish}) with an \
-                                                 incomplete tool call; it was not run"
-                                            ))))
-                                            .await;
+                                        let msg = format!(
+                                            "OpenAI-compatible stream ended (finish_reason {finish}) with an \
+                                             incomplete tool call; it was not run"
+                                        );
+                                        record_stream_fail!("incomplete_tool_call", &msg);
+                                        let _ = tx.send(Err(StreamError::Provider(msg))).await;
                                         return;
                                     }
                                     if finish == "tool_calls" && !tool_buf.is_empty() {
-                                        let calls = flush_tool_call_buffer(&tool_buf);
+                                        let calls = match flush_tool_call_buffer_checked(&tool_buf, strict_mode) {
+                                            Ok(calls) => calls,
+                                            Err(e) => {
+                                                record_stream_fail!("strict_tool_call_error", &e.to_string());
+                                                let _ = tx.send(Err(e)).await;
+                                                return;
+                                            }
+                                        };
+                                        if let Some((ref eval, _)) = eval_ctx {
+                                            clocks.tool_args_complete_mono_us = Some(eval.elapsed_us());
+                                        }
+                                        for c in &calls {
+                                            completed_tool_calls.push(ProviderToolCall {
+                                                id: c.id.clone(),
+                                                name: c.name.clone(),
+                                                arguments: c.args.clone(),
+                                            });
+                                        }
                                         tool_buf.clear();
                                         if !calls.is_empty()
                                             && tx.send(Ok(StreamChunk::tool_call_chunk(calls))).await.is_err()
@@ -442,6 +711,7 @@ pub(crate) fn sse_bytes_to_chunks(
                             }
                             Ok(None) => {}
                             Err(e) => {
+                                record_stream_fail!("sse_parse_error", &e.to_string());
                                 let _ = tx.send(Err(e)).await;
                                 return;
                             }
@@ -449,14 +719,28 @@ pub(crate) fn sse_bytes_to_chunks(
                     }
                 }
                 Err(e) => {
+                    record_stream_fail!("stream_transport_error", &e.to_string());
                     let _ = tx.send(Err(e)).await;
-                    break;
+                    return;
                 }
+            }
+        }
+
+        // Flush any non-think tail retained by the inline visibility filter.
+        let tail_visible = think_filter.finish();
+        if !tail_visible.is_empty() {
+            visible_accum.push_str(&tail_visible);
+            if clocks.first_visible_text_mono_us.is_none()
+                && has_visible_character(&tail_visible)
+                && let Some((ref eval, _)) = eval_ctx
+            {
+                clocks.first_visible_text_mono_us = Some(eval.elapsed_us());
             }
         }
 
         // A character left half-decoded when the body ended is real truncation.
         if let Err(e) = decoder.finish() {
+            record_stream_fail!("utf8_truncation", &e.to_string());
             let _ = tx.send(Err(e)).await;
             return;
         }
@@ -464,20 +748,25 @@ pub(crate) fn sse_bytes_to_chunks(
         let trailing = buffer.trim();
         if !trailing.is_empty() {
             let preview = trailing.chars().take(200).collect::<String>();
-            let _ = tx
-                .send(Err(StreamError::InvalidSse(format!(
-                    "OpenAI-compatible SSE stream ended with incomplete trailing data: {preview}"
-                ))))
-                .await;
+            let msg = format!("OpenAI-compatible SSE stream ended with incomplete trailing data: {preview}");
+            record_stream_fail!("incomplete_trailing_sse", &msg);
+            let _ = tx.send(Err(StreamError::InvalidSse(msg))).await;
             return;
         }
 
         if !saw_sse_event && saw_non_sse_line {
-            let _ = tx
-                .send(Err(StreamError::InvalidSse(
-                    "OpenAI-compatible streaming response did not contain any SSE data events".to_string(),
-                )))
-                .await;
+            let msg = "OpenAI-compatible streaming response did not contain any SSE data events";
+            record_stream_fail!("non_sse_response", msg);
+            let _ = tx.send(Err(StreamError::InvalidSse(msg.to_string()))).await;
+            return;
+        }
+
+        // In strict Tensvode evaluation mode, require an explicit stream termination marker
+        // (`[DONE]` or `finish_reason`) so mid-stream connection resets fail closed.
+        if strict_mode && !saw_done && !saw_finish_reason {
+            let msg = "strict Tensvode SSE stream ended without [DONE] or finish_reason";
+            record_stream_fail!("truncated_sse", msg);
+            let _ = tx.send(Err(StreamError::InvalidSse(msg.to_string()))).await;
             return;
         }
 
@@ -485,11 +774,9 @@ pub(crate) fn sse_bytes_to_chunks(
         // was cut, possibly in the middle of their arguments: fail instead of
         // flushing half a call.
         if !saw_done && !tool_buf.is_empty() {
-            let _ = tx
-                .send(Err(StreamError::InvalidSse(
-                    "OpenAI-compatible stream ended before [DONE] with a tool call still open".to_string(),
-                )))
-                .await;
+            let msg = "OpenAI-compatible stream ended before [DONE] with a tool call still open";
+            record_stream_fail!("truncated_tool_call", msg);
+            let _ = tx.send(Err(StreamError::InvalidSse(msg.to_string()))).await;
             return;
         }
 
@@ -501,13 +788,10 @@ pub(crate) fn sse_bytes_to_chunks(
             .iter()
             .any(|entry| !entry.name.is_empty() && entry.arguments.trim().is_empty())
         {
-            let _ = tx
-                .send(Err(StreamError::Provider(
-                    "OpenAI-compatible stream ended ([DONE] without finish_reason) with an incomplete tool call; \
-                     it was not run"
-                        .to_string(),
-                )))
-                .await;
+            let msg = "OpenAI-compatible stream ended ([DONE] without finish_reason) with an incomplete tool call; \
+                       it was not run";
+            record_stream_fail!("incomplete_tool_call", msg);
+            let _ = tx.send(Err(StreamError::Provider(msg.to_string()))).await;
             return;
         }
 
@@ -516,7 +800,26 @@ pub(crate) fn sse_bytes_to_chunks(
         // single-call turns), surface the buffered tool calls anyway so the
         // driver does not lose them.
         if !tool_buf.is_empty() {
-            let calls = flush_tool_call_buffer(&tool_buf);
+            let calls = match flush_tool_call_buffer_checked(&tool_buf, strict_mode) {
+                Ok(calls) => calls,
+                Err(e) => {
+                    record_stream_fail!("strict_tool_call_error", &e.to_string());
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+            };
+            if let Some((ref eval, _)) = eval_ctx
+                && clocks.tool_args_complete_mono_us.is_none()
+            {
+                clocks.tool_args_complete_mono_us = Some(eval.elapsed_us());
+            }
+            for c in &calls {
+                completed_tool_calls.push(ProviderToolCall {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    arguments: c.args.clone(),
+                });
+            }
             if !calls.is_empty() {
                 let _ = tx.send(Ok(StreamChunk::tool_call_chunk(calls))).await;
             }
@@ -530,10 +833,51 @@ pub(crate) fn sse_bytes_to_chunks(
             }
         }
 
+        let effective_response_id = stream_response_id.clone().or_else(|| header_response_id.clone());
+        if let Some((ref eval, ref attempt)) = eval_ctx {
+            clocks.response_end_mono_us = Some(eval.elapsed_us());
+            if let Err(err) = eval.verify_response_integrity(
+                attempt,
+                stream_model.as_deref(),
+                header_tv_req_id.as_deref(),
+                effective_response_id.as_deref(),
+                Some(&observed_tv_headers),
+                &completed_tool_calls,
+            ) {
+                let detail = err.to_string();
+                eval.record_request_attempt(
+                    attempt,
+                    stream_model.as_deref(),
+                    effective_response_id.as_deref().or(header_tv_req_id.as_deref()),
+                    Some(observed_tv_headers),
+                    &completed_tool_calls,
+                    &visible_accum,
+                    clocks,
+                    "protocol_error",
+                    Some("response_integrity_failed"),
+                    Some(&detail),
+                );
+                let _ = tx.send(Err(StreamError::Provider(detail))).await;
+                return;
+            }
+            eval.record_request_attempt(
+                attempt,
+                stream_model.as_deref(),
+                effective_response_id.as_deref().or(header_tv_req_id.as_deref()),
+                Some(observed_tv_headers),
+                &completed_tool_calls,
+                &visible_accum,
+                clocks,
+                "completed",
+                None,
+                None,
+            );
+        }
+
         // Send final chunk
         let _ = tx
             .send(Ok(
-                StreamChunk::final_chunk().with_provider_response_id(stream_response_id.or(header_response_id))
+                StreamChunk::final_chunk().with_provider_response_id(effective_response_id)
             ))
             .await;
     });

@@ -37,6 +37,7 @@ pub(crate) mod retry_notice;
 pub mod router;
 pub mod selection;
 pub mod tensvode;
+pub mod tensvode_strict;
 pub mod traits;
 pub mod utf8_stream;
 pub mod xai;
@@ -57,6 +58,8 @@ pub(crate) mod entrypoint_consistency_tests;
 pub(crate) mod label_redaction_tests;
 #[cfg(test)]
 mod tensvode_phase1_tests;
+#[cfg(all(test, not(doctest)))]
+mod tensvode_strict_tests;
 #[cfg(test)]
 pub(crate) mod test_fixture;
 #[cfg(test)]

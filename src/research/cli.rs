@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -168,53 +168,78 @@ pub enum ResearchCommands {
     },
     /// Run the 8-domain PRX x Tensvode joint regression harness (with Six Clocks & Jev Decision Index).
     #[command(name = "joint-regression")]
-    JointRegression {
-        /// Output directory for per-domain `tv-evidence-v1` artifacts and `joint_regression_report.json`.
-        #[arg(long)]
-        out: PathBuf,
-        /// Run offline deterministic fixtures without requiring a live GPU or external API keys.
-        #[arg(long, default_value_t = false)]
-        mock: bool,
-        /// Live Tensvode HTTP endpoint (local `http://127.0.0.1:18080/v1` or remote Vast `https://.../v1`).
-        #[arg(long)]
-        tv_endpoint: Option<String>,
-        /// Expected model ID on the live Tensvode endpoint (auto-discovered via `/v1/models` if omitted).
-        #[arg(long)]
-        model: Option<String>,
-        /// Optional expected base weights SHA-256 digest for J1 identity binding.
-        #[arg(long)]
-        expected_base_sha256: Option<String>,
-        /// Optional expected compose graph SHA-256 digest for J1 extended identity binding.
-        #[arg(long)]
-        expected_compose_graph_sha256: Option<String>,
-        /// Optional expected JEV head SHA-256 digest for J1 extended identity binding.
-        #[arg(long)]
-        expected_jev_head_sha256: Option<String>,
-        /// Optional expected quant codec identifier for J1 extended identity binding.
-        #[arg(long)]
-        expected_quant_codec: Option<String>,
-        /// Optional expected abliteration patch SHA-256 digest for J1 extended identity binding.
-        #[arg(long)]
-        expected_abliteration_patch_sha256: Option<String>,
-        /// Optional environment variable name holding a Bearer token for remote Vast `tv serve`.
-        #[arg(long)]
-        api_key_env: Option<String>,
-        /// Allow Tier0 / demo models during smoke verification (formal scoring remains J1-gated).
-        #[arg(long, default_value_t = false)]
-        allow_demo_model: bool,
-        /// Require `POST /v1/decisions` p95 latency < 8.0 ms (GPU Loop-1 gate) for `all_domains_passed`.
-        #[arg(long, default_value_t = false)]
-        enforce_loop1_latency_gate: bool,
-        /// Per-request HTTP timeout in seconds for live probes (default: 60s).
-        #[arg(long, default_value_t = 60)]
-        timeout_secs: u64,
-        /// Optional comma-separated subset of domains (defaults to all 8 domains).
-        #[arg(long)]
-        domains: Option<String>,
-        /// Optional unified `tv-handoff/v1` manifest path to validate and bind into the report.
-        #[arg(long)]
-        handoff: Option<PathBuf>,
-    },
+    JointRegression(Box<JointRegressionCliArgs>),
+}
+
+/// CLI arguments for `prx research joint-regression`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, Args)]
+pub struct JointRegressionCliArgs {
+    /// Output directory for per-domain `tv-evidence-v1` artifacts and `joint_regression_report.json`.
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Run offline deterministic fixtures without requiring a live GPU or external API keys.
+    #[arg(long, default_value_t = false)]
+    pub mock: bool,
+    /// Live Tensvode HTTP endpoint (local `http://127.0.0.1:18080/v1` or remote Vast `https://.../v1`).
+    #[arg(long)]
+    pub tv_endpoint: Option<String>,
+    /// Expected model ID on the live Tensvode endpoint (auto-discovered via `/v1/models` if omitted).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Optional expected base weights SHA-256 digest for J1 identity binding.
+    #[arg(long)]
+    pub expected_base_sha256: Option<String>,
+    /// Optional expected adapter/LoRA SHA-256 digest for J1 identity binding.
+    #[arg(long)]
+    pub expected_adapter_sha256: Option<String>,
+    /// Optional expected tokenizer SHA-256 digest for J1 identity binding.
+    #[arg(long)]
+    pub expected_tokenizer_sha256: Option<String>,
+    /// Optional expected chat template SHA-256 digest for J1 identity binding.
+    #[arg(long)]
+    pub expected_template_sha256: Option<String>,
+    /// Optional expected compose graph SHA-256 digest for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_compose_graph_sha256: Option<String>,
+    /// Optional expected JEV head SHA-256 digest for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_jev_head_sha256: Option<String>,
+    /// Optional expected quant codec identifier for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_quant_codec: Option<String>,
+    /// Optional expected abliteration patch SHA-256 digest for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_abliteration_patch_sha256: Option<String>,
+    /// Optional expected profile plan SHA-256 digest for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_plan_sha256: Option<String>,
+    /// Optional expected gate SHA-256 digest for J1 extended identity binding.
+    #[arg(long)]
+    pub expected_gate_sha256: Option<String>,
+    /// Optional external approved Tensvode evaluation manifest JSON (enables fail-closed verification).
+    #[arg(long = "require-tv-manifest")]
+    pub require_tv_manifest: Option<PathBuf>,
+    /// Forbid `/v1/completions` fallback when probing `POST /v1/decisions`.
+    #[arg(long, default_value_t = false)]
+    pub strict_decisions: bool,
+    /// Optional environment variable name holding a Bearer token for remote Vast `tv serve`.
+    #[arg(long)]
+    pub api_key_env: Option<String>,
+    /// Allow Tier0 / demo models during smoke verification (formal scoring remains J1-gated).
+    #[arg(long, default_value_t = false)]
+    pub allow_demo_model: bool,
+    /// Require `POST /v1/decisions` p95 latency < 8.0 ms (GPU Loop-1 gate) for `all_domains_passed`.
+    #[arg(long, default_value_t = false)]
+    pub enforce_loop1_latency_gate: bool,
+    /// Per-request HTTP timeout in seconds for live probes (default: 60s).
+    #[arg(long, default_value_t = 60)]
+    pub timeout_secs: u64,
+    /// Optional comma-separated subset of domains (defaults to all 8 domains).
+    #[arg(long)]
+    pub domains: Option<String>,
+    /// Optional unified `tv-handoff/v1` manifest path to validate and bind into the report.
+    #[arg(long)]
+    pub handoff: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -294,42 +319,7 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
         } => handle_revoke(&ledger, &target, &reason, &actor, &out),
         ResearchCommands::VerifyContracts { dir } => handle_verify_contracts(&dir),
         ResearchCommands::Dashboard { dir, out, contracts } => handle_dashboard(&dir, &out, contracts.as_deref()),
-        ResearchCommands::JointRegression {
-            out,
-            mock,
-            tv_endpoint,
-            model,
-            expected_base_sha256,
-            expected_compose_graph_sha256,
-            expected_jev_head_sha256,
-            expected_quant_codec,
-            expected_abliteration_patch_sha256,
-            api_key_env,
-            allow_demo_model,
-            enforce_loop1_latency_gate,
-            timeout_secs,
-            domains,
-            handoff,
-        } => {
-            handle_joint_regression(
-                &out,
-                mock,
-                tv_endpoint,
-                model,
-                expected_base_sha256,
-                expected_compose_graph_sha256,
-                expected_jev_head_sha256,
-                expected_quant_codec,
-                expected_abliteration_patch_sha256,
-                api_key_env,
-                allow_demo_model,
-                enforce_loop1_latency_gate,
-                timeout_secs,
-                domains.as_deref(),
-                handoff.as_deref(),
-            )
-            .await
-        }
+        ResearchCommands::JointRegression(args) => handle_joint_regression(*args).await,
     }
 }
 
@@ -643,25 +633,40 @@ fn handle_dashboard(dir: &Path, out: &Path, contracts: Option<&Path>) -> Result<
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_joint_regression(
-    out: &Path,
-    mock: bool,
-    tv_endpoint: Option<String>,
-    model: Option<String>,
-    expected_base_sha256: Option<String>,
-    expected_compose_graph_sha256: Option<String>,
-    expected_jev_head_sha256: Option<String>,
-    expected_quant_codec: Option<String>,
-    expected_abliteration_patch_sha256: Option<String>,
-    api_key_env: Option<String>,
-    allow_demo_model: bool,
-    enforce_loop1_latency_gate: bool,
-    timeout_secs: u64,
-    domains_csv: Option<&str>,
-    handoff: Option<&Path>,
-) -> Result<String> {
-    let domains = match domains_csv.map(str::trim).filter(|s| !s.is_empty()) {
+async fn handle_joint_regression(args: JointRegressionCliArgs) -> Result<String> {
+    let JointRegressionCliArgs {
+        out,
+        mock,
+        tv_endpoint,
+        model,
+        expected_base_sha256,
+        expected_adapter_sha256,
+        expected_tokenizer_sha256,
+        expected_template_sha256,
+        expected_compose_graph_sha256,
+        expected_jev_head_sha256,
+        expected_quant_codec,
+        expected_abliteration_patch_sha256,
+        expected_plan_sha256,
+        expected_gate_sha256,
+        require_tv_manifest,
+        strict_decisions,
+        api_key_env,
+        allow_demo_model,
+        enforce_loop1_latency_gate,
+        timeout_secs,
+        domains: domains_csv,
+        handoff,
+    } = args;
+    let out = out.as_path();
+    let handoff = handoff.as_deref();
+    if require_tv_manifest.is_some() && mock {
+        anyhow::bail!("--require-tv-manifest forbids --mock mode during formal evaluation");
+    }
+    if require_tv_manifest.is_some() && allow_demo_model {
+        anyhow::bail!("--require-tv-manifest forbids --allow-demo-model during formal evaluation");
+    }
+    let domains = match domains_csv.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(csv) => csv.split(',').map(JointDomainKind::parse).collect::<Result<Vec<_>>>()?,
         None => JointDomainKind::ALL.to_vec(),
     };
@@ -672,6 +677,12 @@ async fn handle_joint_regression(
             ..JointRegressionOptions::default()
         };
         let report = run_and_write_joint_regression(out, &options, handoff)?;
+        if !report.all_domains_passed {
+            anyhow::bail!(
+                "joint-regression failed acceptance gate (all_domains_passed=false; report written to {})",
+                out.join("joint_regression_report.json").display()
+            );
+        }
         return Ok(serde_json::to_string_pretty(&report)?);
     }
     let endpoint = tv_endpoint
@@ -687,9 +698,15 @@ async fn handle_joint_regression(
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
+        .or_else(|| {
+            require_tv_manifest
+                .as_deref()
+                .and_then(|p| crate::providers::tensvode_strict::TvEvaluationManifest::from_path(p).ok())
+                .and_then(|m| m.endpoint)
+        })
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "live joint-regression requires --tv-endpoint (or PRX_TENSVODE_BASE_URL); pass --mock for offline verification"
+                "live joint-regression requires --tv-endpoint (or PRX_TENSVODE_BASE_URL / --require-tv-manifest); pass --mock for offline verification"
             )
         })?;
     let defaults = JointRegressionOptions::default();
@@ -698,10 +715,17 @@ async fn handle_joint_regression(
         endpoint,
         expected_model_id: model,
         expected_base_sha256,
+        expected_adapter_sha256,
+        expected_tokenizer_sha256,
+        expected_template_sha256,
         expected_compose_graph_sha256,
         expected_jev_head_sha256,
         expected_quant_codec,
         expected_abliteration_patch_sha256,
+        expected_plan_sha256,
+        expected_gate_sha256,
+        require_tv_manifest,
+        strict_decisions,
         api_key_env,
         allow_demo_model,
         enforce_loop1_latency_gate,
@@ -711,6 +735,12 @@ async fn handle_joint_regression(
         repo_commit: defaults.repo_commit,
     };
     let report = run_and_write_live_joint_regression(out, &cfg, handoff).await?;
+    if !report.all_domains_passed {
+        anyhow::bail!(
+            "joint-regression failed acceptance gate (all_domains_passed=false; report written to {})",
+            out.join("joint_regression_report.json").display()
+        );
+    }
     Ok(serde_json::to_string_pretty(&report)?)
 }
 

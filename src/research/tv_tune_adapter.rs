@@ -26,11 +26,17 @@ use crate::research::{BASELINE_CONTEXT_TOKENS, ensure_private_dir, sha256_hex, w
 use crate::runtime::shell_process::{ShellProcessAdapter, ShellProcessRequest};
 use crate::self_system::evolution::tv_contracts::verify_no_duplicate_json_keys;
 
-/// Canonical wire schema identifier matching Tensvode `cli/cli-bench/src/prx_contract.rs`.
+/// Canonical legacy wire schema identifier (`tv.tune.event.v1`).
 pub const TV_TUNE_EVENT_SCHEMA_V1: &str = "tv.tune.event.v1";
 
-/// Versioned PRX adapter envelope schema identifier.
+/// Versioned PRX control-plane tuning event schema (`tv.tune.prx_event.v2`).
+pub const TV_TUNE_PRX_EVENT_SCHEMA_V2: &str = "tv.tune.prx_event.v2";
+
+/// Versioned PRX adapter envelope schema identifier (v1).
 pub const TV_TUNE_ADAPTER_SCHEMA_V1: &str = "prx.tv.tune.adapter.v1";
+
+/// Versioned PRX adapter envelope schema identifier (v2).
+pub const TV_TUNE_ADAPTER_SCHEMA_V2: &str = "prx.tv.tune.adapter.v2";
 
 /// Mandatory minimum context baseline (`1M` = `1,048,576` tokens) preserved across manifests and receipts.
 pub const TV_TUNE_BASELINE_CONTEXT_TOKENS: u64 = BASELINE_CONTEXT_TOKENS;
@@ -51,9 +57,13 @@ const FORBIDDEN_CLI_TOKENS: &[&str] = &[
     "--bypass-gate",
     "--skip-holdout",
     "--no-redact",
+    "--blind-set",
+    "--holdout-raw",
+    "--expose-holdout",
+    "--leak-holdout",
 ];
 
-/// Seven strictly bounded operations exposed by the `tv.tune.event.v1` contract.
+/// Bounded operations exposed by the `tv.tune` contract (7 core v1 ops + 2 v2 bounded read-only ops).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TvTuneOperation {
     #[serde(rename = "tune.inspect")]
@@ -70,6 +80,10 @@ pub enum TvTuneOperation {
     Compare,
     #[serde(rename = "tune.export")]
     Export,
+    #[serde(rename = "tune.probe_1m")]
+    Probe1m,
+    #[serde(rename = "tune.transfer")]
+    Transfer,
 }
 
 impl TvTuneOperation {
@@ -84,13 +98,18 @@ impl TvTuneOperation {
             Self::Cancel => "tune.cancel",
             Self::Compare => "tune.compare",
             Self::Export => "tune.export",
+            Self::Probe1m => "tune.probe_1m",
+            Self::Transfer => "tune.transfer",
         }
     }
 
     /// Returns `true` if this operation is strictly read-only and MUST NOT mutate checkpoint state.
     #[must_use]
     pub const fn is_read_only(self) -> bool {
-        matches!(self, Self::Inspect | Self::Status | Self::Compare | Self::Export)
+        matches!(
+            self,
+            Self::Inspect | Self::Status | Self::Compare | Self::Export | Self::Probe1m | Self::Transfer
+        )
     }
 
     /// Parse a versioned operation name fail-closed.
@@ -103,10 +122,77 @@ impl TvTuneOperation {
             "tune.cancel" => Ok(Self::Cancel),
             "tune.compare" => Ok(Self::Compare),
             "tune.export" => Ok(Self::Export),
+            "tune.probe_1m" => Ok(Self::Probe1m),
+            "tune.transfer" => Ok(Self::Transfer),
             other => Err(TvTuneError::UnsupportedOperation {
                 operation: other.to_owned(),
             }),
         }
+    }
+}
+
+/// Distinguishes offline control-plane validation from permitted live hardware execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TvTuneExecutionMode {
+    /// Offline schema/contract validation (`--offline`); NEVER counts as GPU or real-hardware execution.
+    ValidatedOnly,
+    /// Authorized live run on a leased device group (without `--offline`, gated by a validated permit).
+    #[serde(rename = "bounded_live_submit", alias = "live_executed")]
+    LiveExecuted,
+}
+
+/// Explicit signed/bounded permit required before `tune.submit` may execute without `--offline`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TvTuneLiveExecutionPermit {
+    pub experiment_permit_id: String,
+    pub device_group_lease: String,
+    pub max_wall_secs: u64,
+    pub max_trials: u32,
+    pub max_memory_mib: u64,
+    #[serde(default)]
+    pub allow_blind_set_access: bool,
+    #[serde(default)]
+    pub auto_activate: bool,
+    #[serde(default)]
+    pub production_authorized: bool,
+}
+
+impl TvTuneLiveExecutionPermit {
+    /// Validate permit invariants against the requested lease and hard budget limits.
+    pub fn validate(&self, req_lease: &str, req_wall_secs: u64, req_trials: u32) -> Result<(), TvTuneError> {
+        validate_non_empty_id("experiment_permit_id", &self.experiment_permit_id)?;
+        validate_non_empty_id("permit.device_group_lease", &self.device_group_lease)?;
+        if self.allow_blind_set_access {
+            return Err(TvTuneError::BlindSetAccessForbidden);
+        }
+        if self.auto_activate || self.production_authorized {
+            return Err(TvTuneError::AutoReleaseForbidden);
+        }
+        if self.max_wall_secs == 0 || self.max_trials == 0 || self.max_memory_mib == 0 {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "live execution permit requires max_wall_secs > 0, max_trials > 0, and max_memory_mib > 0"
+                    .to_owned(),
+            });
+        }
+        if self.device_group_lease.trim() != req_lease.trim() {
+            return Err(TvTuneError::InvalidConfig {
+                detail: format!(
+                    "live permit lease `{}` does not match submit lease `{}`",
+                    self.device_group_lease, req_lease
+                ),
+            });
+        }
+        if req_wall_secs > self.max_wall_secs || req_trials > self.max_trials {
+            return Err(TvTuneError::InvalidConfig {
+                detail: format!(
+                    "submit budget (wall={req_wall_secs}s, trials={req_trials}) exceeds live permit ceiling (wall={}s, trials={})",
+                    self.max_wall_secs, self.max_trials
+                ),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -169,6 +255,8 @@ pub enum TvTuneError {
     AcceptanceRuleMutationForbidden,
     #[error("PRX agents are forbidden from enabling auto-release or auto_activate")]
     AutoReleaseForbidden,
+    #[error("PRX agents are forbidden from accessing blind or raw holdout evaluation sets")]
+    BlindSetAccessForbidden,
     #[error("context baseline {observed} is below required 1M baseline ({required})")]
     ContextBaselineViolation { observed: u64, required: u64 },
     #[error("duplicate candidate proposal `{candidate_digest}` deduplicated and rejected")]
@@ -202,6 +290,114 @@ pub struct TvTuneEventV1 {
     pub detail: String,
 }
 
+/// Versioned control-plane tuning event (`tv.tune.prx_event.v2`).
+///
+/// Explicitly separates `validated_only` vs `bounded_live_submit` submission modes and carries
+/// `is_gpu_execution_receipt = false` so control-plane events are never confused with GPU receipts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TvTunePrxEventV2 {
+    pub schema: String,
+    pub event_seq: u64,
+    pub experiment_id: String,
+    pub operation: TvTuneOperation,
+    pub execution_mode: TvTuneExecutionMode,
+    pub candidate_id: Option<String>,
+    pub candidate_digest: Option<String>,
+    pub checkpoint_persisted: bool,
+    pub status: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permit_id: Option<String>,
+    #[serde(default)]
+    pub is_gpu_execution_receipt: bool,
+}
+
+impl TvTunePrxEventV2 {
+    /// Fail closed if a control-plane event claims an invalid schema or falsely marks itself as a GPU receipt.
+    pub fn validate(&self) -> Result<(), TvTuneError> {
+        if self.schema != TV_TUNE_PRX_EVENT_SCHEMA_V2 {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: format!(
+                    "unexpected v2 event schema `{}` (expected `{TV_TUNE_PRX_EVENT_SCHEMA_V2}`)",
+                    self.schema
+                ),
+            });
+        }
+        if self.is_gpu_execution_receipt {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: "tv.tune.prx_event.v2 control-plane events must never claim is_gpu_execution_receipt=true"
+                    .to_owned(),
+            });
+        }
+        if self.execution_mode == TvTuneExecutionMode::LiveExecuted && self.permit_id.is_none() {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: "live_executed tv.tune.prx_event.v2 requires permit_id".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Versioned parser output supporting both `tv.tune.prx_event.v2` and legacy `tv.tune.event.v1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TvTuneEventVersioned {
+    V1(TvTuneEventV1),
+    V2(TvTunePrxEventV2),
+}
+
+impl TvTuneEventVersioned {
+    #[must_use]
+    pub fn schema(&self) -> &str {
+        match self {
+            Self::V1(ev) => &ev.schema,
+            Self::V2(ev) => &ev.schema,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_gpu_execution_receipt(&self) -> bool {
+        let _ = self;
+        false
+    }
+}
+
+/// Parse a single JSON event line supporting both `tv.tune.prx_event.v2` and legacy `tv.tune.event.v1`.
+pub fn parse_tv_tune_event_versioned(raw: &str) -> Result<TvTuneEventVersioned, TvTuneError> {
+    verify_no_duplicate_json_keys(raw).map_err(|e| TvTuneError::ArtifactCorrupted {
+        detail: format!("duplicate JSON keys in tune event: {e}"),
+    })?;
+    let val: Value = serde_json::from_str(raw).map_err(|e| TvTuneError::ArtifactCorrupted {
+        detail: format!("invalid tune event JSON: {e}"),
+    })?;
+    let schema = val
+        .get("schema")
+        .and_then(Value::as_str)
+        .ok_or_else(|| TvTuneError::ArtifactCorrupted {
+            detail: "tune event missing `schema` string".to_owned(),
+        })?;
+    match schema {
+        TV_TUNE_EVENT_SCHEMA_V1 => {
+            let ev: TvTuneEventV1 = serde_json::from_value(val).map_err(|e| TvTuneError::ArtifactCorrupted {
+                detail: format!("invalid {TV_TUNE_EVENT_SCHEMA_V1} payload: {e}"),
+            })?;
+            Ok(TvTuneEventVersioned::V1(ev))
+        }
+        TV_TUNE_PRX_EVENT_SCHEMA_V2 => {
+            let ev: TvTunePrxEventV2 = serde_json::from_value(val).map_err(|e| TvTuneError::ArtifactCorrupted {
+                detail: format!("invalid {TV_TUNE_PRX_EVENT_SCHEMA_V2} payload: {e}"),
+            })?;
+            ev.validate()?;
+            Ok(TvTuneEventVersioned::V2(ev))
+        }
+        other => Err(TvTuneError::ArtifactCorrupted {
+            detail: format!(
+                "unsupported tune event schema `{other}`; expected `{TV_TUNE_PRX_EVENT_SCHEMA_V2}` or `{TV_TUNE_EVENT_SCHEMA_V1}`"
+            ),
+        }),
+    }
+}
+
 /// Candidate proposal request (`tune.propose`), wire-compatible with Tensvode `PrxCandidateProposal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +408,8 @@ pub struct TvCandidateProposal {
     pub requests_auto_release: bool,
     #[serde(default)]
     pub auto_activate: bool,
+    #[serde(default)]
+    pub requests_blind_set_access: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
 }
@@ -345,7 +543,7 @@ pub struct TvTuneStatusRequest {
     pub run_dir: String,
 }
 
-/// Request for `tune.submit` (`tv bench tune run --plan <path> --mode resident --offline`).
+/// Request for `tune.submit` (`tv bench tune run --plan <path> --mode resident [--offline]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTuneSubmitRequest {
@@ -365,8 +563,13 @@ pub struct TvTuneSubmitRequest {
     pub attempts_to_modify_acceptance_rules: bool,
     #[serde(default)]
     pub requests_auto_release: bool,
+    #[serde(default)]
+    pub requests_blind_set_access: bool,
     #[serde(default = "default_baseline_context")]
     pub context_tokens: u64,
+    /// Required when `offline == false` to authorize bounded live execution on leased hardware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_permit: Option<TvTuneLiveExecutionPermit>,
 }
 
 fn default_resident_mode() -> String {
@@ -404,6 +607,23 @@ pub struct TvTuneExportRequest {
     pub out_dir: String,
     #[serde(default = "default_true")]
     pub redact: bool,
+}
+
+/// Request for `tune.probe_1m` (`tv bench tune probe-1m --run <dir> --json`, read-only 1M baseline check).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TvTuneProbe1mRequest {
+    pub run_dir: String,
+    #[serde(default = "default_baseline_context")]
+    pub context_tokens: u64,
+}
+
+/// Request for `tune.transfer` (`tv bench tune transfer --run <dir> --pair <base,candidate> --json`, read-only).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TvTuneTransferRequest {
+    pub run_dir: String,
+    pub pair: String,
 }
 
 /// Structured command specification passed from the PRX adapter to a [`TvTuneExecutor`].
@@ -450,14 +670,38 @@ pub struct TvTuneStatusReceipt {
     pub tv_payload: Value,
 }
 
-/// Submit receipt combining the persisted `tv.tune.event.v1` record and Tensvode output.
+/// Submit receipt combining persisted event records, explicit execution mode, and Tensvode output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TvTuneSubmitReceipt {
     pub schema: String,
     pub event: TvTuneEventV1,
+    pub v2_event: TvTunePrxEventV2,
+    pub execution_mode: TvTuneExecutionMode,
     pub device_group_lease: String,
     pub auto_activate: bool,
     pub context_tokens: u64,
+    pub tv_payload: Value,
+}
+
+/// Read-only 1M context baseline probe receipt returned by `tune.probe_1m`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TvTuneProbe1mReceipt {
+    pub schema: String,
+    pub operation: TvTuneOperation,
+    pub experiment_id: String,
+    pub run_dir: String,
+    pub baseline_context_tokens: u64,
+    pub tv_payload: Value,
+}
+
+/// Read-only cross-domain transfer receipt returned by `tune.transfer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TvTuneTransferReceipt {
+    pub schema: String,
+    pub operation: TvTuneOperation,
+    pub experiment_id: String,
+    pub run_dir: String,
+    pub pair: String,
     pub tv_payload: Value,
 }
 
@@ -708,6 +952,9 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         if prop.requests_auto_release || prop.auto_activate {
             return Err(TvTuneError::AutoReleaseForbidden);
         }
+        if prop.requests_blind_set_access {
+            return Err(TvTuneError::BlindSetAccessForbidden);
+        }
         if let Some(ctx) = prop.context_tokens
             && ctx < self.policy.min_context_tokens
         {
@@ -767,6 +1014,9 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         if req.auto_activate || req.requests_auto_release {
             return Err(TvTuneError::AutoReleaseForbidden);
         }
+        if req.requests_blind_set_access {
+            return Err(TvTuneError::BlindSetAccessForbidden);
+        }
         if req.context_tokens < self.policy.min_context_tokens {
             return Err(TvTuneError::ContextBaselineViolation {
                 observed: req.context_tokens,
@@ -783,16 +1033,25 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
                 detail: format!("unsupported tune submit mode `{}`; expected `resident`", req.mode),
             });
         }
-        if !req.offline {
-            return Err(TvTuneError::InvalidConfig {
-                detail: "tune.submit requires offline=true for deterministic single-stream evaluation".to_owned(),
-            });
-        }
         if req.max_wall_secs == 0 || req.max_trials == 0 {
             return Err(TvTuneError::InvalidConfig {
                 detail: "tune.submit requires hard budget limits (max_wall_secs > 0 and max_trials > 0)".to_owned(),
             });
         }
+        let (execution_mode, permit_id) = if req.offline {
+            (TvTuneExecutionMode::ValidatedOnly, None)
+        } else {
+            let Some(permit) = req.live_permit.as_ref() else {
+                return Err(TvTuneError::InvalidConfig {
+                    detail: "tune.submit with offline=false requires an explicit validated live_permit".to_owned(),
+                });
+            };
+            permit.validate(&req.device_group_lease, req.max_wall_secs, req.max_trials)?;
+            (
+                TvTuneExecutionMode::LiveExecuted,
+                Some(permit.experiment_permit_id.clone()),
+            )
+        };
         if !self.checkpoint.seen_candidate_digests.contains(&req.candidate_digest) {
             return Err(TvTuneError::InvalidConfig {
                 detail: format!(
@@ -802,18 +1061,21 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             });
         }
 
+        let mut argv = vec![
+            "bench".to_owned(),
+            "tune".to_owned(),
+            "run".to_owned(),
+            "--plan".to_owned(),
+            req.plan_path.clone(),
+            "--mode".to_owned(),
+            "resident".to_owned(),
+        ];
+        if req.offline {
+            argv.push("--offline".to_owned());
+        }
         let spec = TvTuneCommandSpec {
             operation: TvTuneOperation::Submit,
-            argv: vec![
-                "bench".to_owned(),
-                "tune".to_owned(),
-                "run".to_owned(),
-                "--plan".to_owned(),
-                req.plan_path.clone(),
-                "--mode".to_owned(),
-                "resident".to_owned(),
-                "--offline".to_owned(),
-            ],
+            argv,
             timeout_secs: req.max_wall_secs,
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
@@ -824,32 +1086,59 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
                 .and_then(|v| v.get("production_authorized"))
                 .and_then(Value::as_bool)
                 == Some(true)
+            || tv_payload.get("production_authorized").and_then(Value::as_bool) == Some(true)
         {
             return Err(TvTuneError::AutoReleaseForbidden);
+        }
+        if tv_payload.get("blind_set_accessed").and_then(Value::as_bool) == Some(true) {
+            return Err(TvTuneError::BlindSetAccessForbidden);
         }
 
         let mut next_ckpt = self.checkpoint.clone();
         next_ckpt.checkpoint_count = next_ckpt.checkpoint_count.saturating_add(1);
+        let event_seq = (next_ckpt.events.len() as u64).saturating_add(1);
+        let status_label = match execution_mode {
+            TvTuneExecutionMode::ValidatedOnly => "validated_only",
+            TvTuneExecutionMode::LiveExecuted => "bounded_live_submit",
+        };
+        let detail = format!(
+            "mode={} lease={} max_trials={} max_wall_secs={} auto_activate=false",
+            status_label, req.device_group_lease, req.max_trials, req.max_wall_secs
+        );
         let ev = TvTuneEventV1 {
             schema: TV_TUNE_EVENT_SCHEMA_V1.to_owned(),
-            event_seq: (next_ckpt.events.len() as u64).saturating_add(1),
+            event_seq,
             experiment_id: next_ckpt.experiment_id.clone(),
             operation: TvTuneOperation::Submit,
             candidate_id: Some(req.candidate_id.clone()),
             candidate_digest: Some(req.candidate_digest.clone()),
             checkpoint_persisted: true,
-            status: "submitted".to_owned(),
-            detail: format!(
-                "enqueued on lease={} max_trials={} max_wall_secs={} auto_activate=false",
-                req.device_group_lease, req.max_trials, req.max_wall_secs
-            ),
+            status: status_label.to_owned(),
+            detail: detail.clone(),
         };
+        let v2_event = TvTunePrxEventV2 {
+            schema: TV_TUNE_PRX_EVENT_SCHEMA_V2.to_owned(),
+            event_seq,
+            experiment_id: next_ckpt.experiment_id.clone(),
+            operation: TvTuneOperation::Submit,
+            execution_mode,
+            candidate_id: Some(req.candidate_id.clone()),
+            candidate_digest: Some(req.candidate_digest.clone()),
+            checkpoint_persisted: true,
+            status: status_label.to_owned(),
+            detail,
+            permit_id,
+            is_gpu_execution_receipt: false,
+        };
+        v2_event.validate()?;
         next_ckpt.events.push(ev.clone());
 
         self.commit_staged_transition(next_ckpt, &ev)?;
         Ok(TvTuneSubmitReceipt {
-            schema: TV_TUNE_ADAPTER_SCHEMA_V1.to_owned(),
+            schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
             event: ev,
+            v2_event,
+            execution_mode,
             device_group_lease: req.device_group_lease.clone(),
             auto_activate: false,
             context_tokens: req.context_tokens,
@@ -1003,7 +1292,76 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         })
     }
 
-    /// Versioned JSON dispatcher exposing ONLY the seven bounded `tune.*` operations.
+    /// `tune.probe_1m` (read-only): `tv bench tune probe-1m --run <dir> --json`.
+    pub async fn probe_1m(&self, req: &TvTuneProbe1mRequest) -> Result<TvTuneProbe1mReceipt, TvTuneError> {
+        self.policy.validate()?;
+        if req.context_tokens < self.policy.min_context_tokens {
+            return Err(TvTuneError::ContextBaselineViolation {
+                observed: req.context_tokens,
+                required: self.policy.min_context_tokens,
+            });
+        }
+        validate_safe_cli_value("run_dir", &req.run_dir)?;
+        let spec = TvTuneCommandSpec {
+            operation: TvTuneOperation::Probe1m,
+            argv: vec![
+                "bench".to_owned(),
+                "tune".to_owned(),
+                "probe-1m".to_owned(),
+                "--run".to_owned(),
+                req.run_dir.clone(),
+                "--json".to_owned(),
+            ],
+            timeout_secs: self.default_timeout_secs,
+        };
+        let tv_payload = self.run_and_parse_json(&spec).await?;
+        let baseline_context_tokens = verify_optional_context_baseline(&tv_payload, self.policy.min_context_tokens)?;
+        Ok(TvTuneProbe1mReceipt {
+            schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
+            operation: TvTuneOperation::Probe1m,
+            experiment_id: self.checkpoint.experiment_id.clone(),
+            run_dir: req.run_dir.clone(),
+            baseline_context_tokens,
+            tv_payload,
+        })
+    }
+
+    /// `tune.transfer` (read-only): `tv bench tune transfer --run <dir> --pair <base,candidate> --json`.
+    pub async fn transfer(&self, req: &TvTuneTransferRequest) -> Result<TvTuneTransferReceipt, TvTuneError> {
+        self.policy.validate()?;
+        validate_safe_cli_value("run_dir", &req.run_dir)?;
+        validate_compare_pair(&req.pair)?;
+        let spec = TvTuneCommandSpec {
+            operation: TvTuneOperation::Transfer,
+            argv: vec![
+                "bench".to_owned(),
+                "tune".to_owned(),
+                "transfer".to_owned(),
+                "--run".to_owned(),
+                req.run_dir.clone(),
+                "--pair".to_owned(),
+                req.pair.clone(),
+                "--json".to_owned(),
+            ],
+            timeout_secs: self.default_timeout_secs,
+        };
+        let tv_payload = self.run_and_parse_json(&spec).await?;
+        if tv_payload.get("production_authorized").and_then(Value::as_bool) == Some(true)
+            || tv_payload.get("auto_activate").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(TvTuneError::AutoReleaseForbidden);
+        }
+        Ok(TvTuneTransferReceipt {
+            schema: TV_TUNE_ADAPTER_SCHEMA_V2.to_owned(),
+            operation: TvTuneOperation::Transfer,
+            experiment_id: self.checkpoint.experiment_id.clone(),
+            run_dir: req.run_dir.clone(),
+            pair: req.pair.clone(),
+            tv_payload,
+        })
+    }
+
+    /// Versioned JSON dispatcher exposing bounded `tune.*` operations.
     pub async fn dispatch_json_operation(&mut self, operation: &str, args: &Value) -> Result<Value, TvTuneError> {
         let op = TvTuneOperation::parse(operation)?;
         match op {
@@ -1070,6 +1428,24 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
                     detail: format!("failed serializing tune.export receipt: {e}"),
                 })
             }
+            TvTuneOperation::Probe1m => {
+                let req: TvTuneProbe1mRequest =
+                    serde_json::from_value(args.clone()).map_err(|e| TvTuneError::InvalidConfig {
+                        detail: format!("invalid tune.probe_1m arguments: {e}"),
+                    })?;
+                serde_json::to_value(self.probe_1m(&req).await?).map_err(|e| TvTuneError::PersistenceFailed {
+                    detail: format!("failed serializing tune.probe_1m receipt: {e}"),
+                })
+            }
+            TvTuneOperation::Transfer => {
+                let req: TvTuneTransferRequest =
+                    serde_json::from_value(args.clone()).map_err(|e| TvTuneError::InvalidConfig {
+                        detail: format!("invalid tune.transfer arguments: {e}"),
+                    })?;
+                serde_json::to_value(self.transfer(&req).await?).map_err(|e| TvTuneError::PersistenceFailed {
+                    detail: format!("failed serializing tune.transfer receipt: {e}"),
+                })
+            }
         }
     }
 
@@ -1128,7 +1504,23 @@ pub fn load_tune_event_ledger(path: &Path) -> Result<Vec<TvTuneEventV1>, TvTuneE
     Ok(events)
 }
 
-/// Return the canonical JSON descriptor for the seven bounded `tune.*` operations.
+/// Strictly parse a mixed or versioned JSONL event ledger (`tv.tune.prx_event.v2` or legacy `tv.tune.event.v1`).
+pub fn load_tune_event_ledger_versioned(path: &Path) -> Result<Vec<TvTuneEventVersioned>, TvTuneError> {
+    let raw = fs::read_to_string(path).map_err(|e| TvTuneError::ArtifactCorrupted {
+        detail: format!("failed reading event ledger {}: {e}", path.display()),
+    })?;
+    let mut events = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        events.push(parse_tv_tune_event_versioned(trimmed)?);
+    }
+    Ok(events)
+}
+
+/// Return the canonical JSON descriptor for the seven core v1 bounded `tune.*` operations.
 #[must_use]
 pub fn tv_tune_operation_manifest() -> Value {
     json!({
@@ -1144,6 +1536,30 @@ pub fn tv_tune_operation_manifest() -> Value {
             { "name": TvTuneOperation::Cancel.as_str(), "access": "control" },
             { "name": TvTuneOperation::Compare.as_str(), "access": "read_only" },
             { "name": TvTuneOperation::Export.as_str(), "access": "read_only" }
+        ]
+    })
+}
+
+/// Return the v2 JSON descriptor advertising `tv.tune.prx_event.v2`, legacy v1 compatibility,
+/// and all nine bounded `tune.*` operations including `tune.probe_1m` and `tune.transfer`.
+#[must_use]
+pub fn tv_tune_operation_manifest_v2() -> Value {
+    json!({
+        "schema": TV_TUNE_ADAPTER_SCHEMA_V2,
+        "event_schema": TV_TUNE_PRX_EVENT_SCHEMA_V2,
+        "legacy_event_schema": TV_TUNE_EVENT_SCHEMA_V1,
+        "baseline_context_tokens": TV_TUNE_BASELINE_CONTEXT_TOKENS,
+        "governance": TvTuneGovernancePolicy::strict(),
+        "operations": [
+            { "name": TvTuneOperation::Inspect.as_str(), "access": "read_only" },
+            { "name": TvTuneOperation::Propose.as_str(), "access": "bounded_write" },
+            { "name": TvTuneOperation::Submit.as_str(), "access": "bounded_write" },
+            { "name": TvTuneOperation::Status.as_str(), "access": "read_only" },
+            { "name": TvTuneOperation::Cancel.as_str(), "access": "control" },
+            { "name": TvTuneOperation::Compare.as_str(), "access": "read_only" },
+            { "name": TvTuneOperation::Export.as_str(), "access": "read_only" },
+            { "name": TvTuneOperation::Probe1m.as_str(), "access": "read_only" },
+            { "name": TvTuneOperation::Transfer.as_str(), "access": "read_only" }
         ]
     })
 }

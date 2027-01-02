@@ -140,7 +140,7 @@ mod one_shot;
 pub(super) mod provider_turn_awareness;
 pub(super) mod startup;
 mod transcript;
-pub use entry::{run, run_controlled};
+pub use entry::{run, run_controlled, run_with_eval};
 pub use one_shot::{ChatMessageRequest, ONE_SHOT_REFUSAL_EXIT_CODE, OneShotRefused, one_shot_exit_code, run_message};
 #[cfg(test)]
 pub(in crate::chat) use startup::resume_session;
@@ -160,6 +160,7 @@ async fn run_internal(
     terminal_producer: Option<crate::runtime::h2_entry::TerminalInputProducer>,
     one_shot: Option<one_shot::OneShotTurn>,
 ) -> Result<Option<one_shot::OneShotReply>> {
+    let eval_session = crate::providers::tensvode_strict::current_tv_eval_session();
     // A one-shot keeps tracing on stderr (`CliCommand::ChatMessage`), not chat.log.
     let _tracing_guard = if one_shot.is_none() {
         if let Some(state_dir) = config.config_path.parent() {
@@ -341,8 +342,9 @@ async fn run_internal(
         crate::runtime::turn_cleanup::current_tracker().as_ref(),
         CancellationToken::new(),
     )?;
-    let chat_result = cleanup
-        .run(async {
+    let chat_result = crate::providers::tensvode_strict::scope_tv_eval_session(
+        eval_session.clone(),
+        cleanup.run(async {
             let child_cleanup =
                 crate::runtime::turn_cleanup::current_tracker().context("chat cleanup owner missing")?;
             child_cleanup.retain_service(Arc::clone(&turn_service));
@@ -564,6 +566,7 @@ async fn run_internal(
                 tracing::info!(mode = ?mode, "chat EffectExecutor in Pure real-deps mode");
                 let executor = dispatcher::EffectExecutor::new_with_deps(deps)
                     .with_cleanup_owner(Arc::clone(&child_cleanup))
+                    .with_tv_eval_session(eval_session.clone())
                     .with_session_publisher(chat_dispatcher.session_publisher());
                 if persist_sessions {
                     executor
@@ -1329,8 +1332,9 @@ async fn run_internal(
             turn_signal.ensure_history_commits_healthy()?;
             finished?;
             one_shot_reply.transpose()
-        })
-        .await;
+        }),
+    )
+    .await;
     turn_service
         .shutdown(std::time::Instant::now() + Duration::from_secs(2))
         .await;

@@ -52,6 +52,8 @@ pub struct ChatMessageRequest {
     /// the Xin goals and one-off tasks its turn created, while this process
     /// hosts a dispatcher or a daemon serves the workspace.
     pub detach: bool,
+    /// Optional strict Tensvode evaluation manifest, receipt output path, and case label.
+    pub eval: crate::providers::tensvode_strict::ChatEvaluationOptions,
 }
 
 /// The one input a one-shot `run_internal` runs.
@@ -165,7 +167,7 @@ pub(super) fn outcome(
 /// other error for an empty message, an unknown session, a failed or
 /// cancelled turn.
 pub async fn run_message(
-    config: Config,
+    mut config: Config,
     provider: Option<String>,
     model: Option<String>,
     temperature: f64,
@@ -173,6 +175,24 @@ pub async fn run_message(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!request.message.trim().is_empty(), "the message is empty");
+    let resolved_provider = provider
+        .as_deref()
+        .unwrap_or_else(|| crate::providers::selection::default_provider(&config))
+        .to_owned();
+    let resolved_model = model
+        .as_deref()
+        .unwrap_or_else(|| crate::providers::selection::default_model(&config))
+        .to_owned();
+    let eval_session = crate::providers::tensvode_strict::StrictTvEvalSession::build(
+        &request.eval,
+        &resolved_provider,
+        &resolved_model,
+        config.api_url.as_deref(),
+        &config.reliability,
+    )?;
+    if eval_session.as_ref().is_some_and(|s| !s.allows_retries()) {
+        config.reliability.provider_retries = 0;
+    }
     crate::channels::terminal::reserve_stdout_for_reply();
     // Xin work this run waits for was created from now on.
     let started_at = chrono::Utc::now();
@@ -183,38 +203,66 @@ pub async fn run_message(
         session_key: std::sync::Arc::clone(&session_key),
     };
     let wait_config = (!request.detach).then(|| config.clone());
-    let result = super::run_internal(
-        config,
-        provider,
-        model,
-        temperature,
-        true,
-        request.session,
-        false,
-        shutdown,
-        None,
-        Some(turn),
+    let result = crate::providers::tensvode_strict::scope_tv_eval_session(
+        eval_session.clone(),
+        super::run_internal(
+            config,
+            provider,
+            model,
+            temperature,
+            true,
+            request.session,
+            false,
+            shutdown,
+            None,
+            Some(turn),
+        ),
     )
     .await;
     let reply = match result {
         Ok(Some(reply)) => reply,
-        Ok(None) => anyhow::bail!("the chat turn produced no outcome"),
+        Ok(None) => {
+            if let Some(ref eval) = eval_session {
+                eval.record_turn_summary(None, "failed", Some(1), Some("the chat turn produced no outcome"));
+            }
+            anyhow::bail!("the chat turn produced no outcome");
+        }
         // A refusal raised before the driver (at decision admission) is the
         // same policy outcome as one raised at send admission.
         Err(error) => match TurnFailureNote::from_error(&error) {
             TurnFailureNote::Refused { reply } => OneShotReply::Refused(reply),
-            TurnFailureNote::Failed { .. } => return Err(error),
+            TurnFailureNote::Failed { .. } => {
+                if let Some(ref eval) = eval_session {
+                    eval.record_turn_summary(None, "failed", Some(1), Some(&error.to_string()));
+                }
+                return Err(error);
+            }
         },
     };
     match &reply {
-        OneShotReply::Answered(text) | OneShotReply::Refused(text) => write_reply(text)?,
+        OneShotReply::Answered(text) | OneShotReply::Refused(text) => {
+            write_reply(text)?;
+            if let Some(ref eval) = eval_session {
+                eval.note_terminal_visible_text(text);
+            }
+        }
     }
     if let (Some(config), Some(session_key)) = (wait_config.as_ref(), session_key.get()) {
         crate::xin::runner::wait_for_origin_work(config, session_key, started_at).await;
     }
     match reply {
-        OneShotReply::Answered(_) => Ok(()),
-        OneShotReply::Refused(reply) => Err(OneShotRefused { reply }.into()),
+        OneShotReply::Answered(text) => {
+            if let Some(ref eval) = eval_session {
+                eval.record_turn_summary(Some(&text), "completed", Some(0), None);
+            }
+            Ok(())
+        }
+        OneShotReply::Refused(reply) => {
+            if let Some(ref eval) = eval_session {
+                eval.record_turn_summary(Some(&reply), "refused", Some(ONE_SHOT_REFUSAL_EXIT_CODE), None);
+            }
+            Err(OneShotRefused { reply }.into())
+        }
     }
 }
 

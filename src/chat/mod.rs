@@ -136,7 +136,7 @@ use self::input_queue::is_local_operator_input;
 pub(crate) use self::output::print_fallback_chat_output;
 pub use self::run::{
     ChatMessageRequest, ONE_SHOT_REFUSAL_EXIT_CODE, OneShotRefused, one_shot_exit_code, print_transcript, run,
-    run_controlled, run_message,
+    run_controlled, run_message, run_with_eval,
 };
 pub use self::terminal::TerminalGuard;
 pub use self::terminal::TracingChatGuard;

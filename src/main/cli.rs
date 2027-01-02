@@ -556,6 +556,30 @@ session of the newest stored row, so a turn that was killed is found too.")]
         /// Absolute existing working directory for shell, file tools and git.
         #[arg(long, value_parser = parse_workdir)]
         workdir: Option<std::path::PathBuf>,
+
+        /// External approved Tensvode evaluation manifest JSON (fail-closed model, digest, and route verification)
+        #[arg(
+            long = "require-tv-manifest",
+            value_name = "PATH",
+            conflicts_with_all = ["list_sessions", "transcript", "h2_limits", "h2_authority_seconds"]
+        )]
+        require_tv_manifest: Option<std::path::PathBuf>,
+
+        /// Append monotonic latency and identity verification receipts (`prx.jsonl`) to this file
+        #[arg(
+            long = "receipt-out",
+            value_name = "PATH",
+            conflicts_with_all = ["list_sessions", "transcript", "h2_limits", "h2_authority_seconds"]
+        )]
+        receipt_out: Option<std::path::PathBuf>,
+
+        /// Evaluation case identifier attached to outbound Tensvode headers and `prx.jsonl` receipts
+        #[arg(
+            long = "evaluation-case",
+            value_name = "CASE_ID",
+            conflicts_with_all = ["list_sessions", "transcript", "h2_limits", "h2_authority_seconds"]
+        )]
+        evaluation_case: Option<String>,
     },
 
     /// Start the gateway server (webhooks, websockets)

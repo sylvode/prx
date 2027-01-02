@@ -242,6 +242,59 @@ pub fn resolve_tensvode_base_url_with_env(
     candidate.map_or_else(|| TENSVODE_DEFAULT_BASE_URL.to_string(), normalize_tensvode_base_url)
 }
 
+/// Resolve the Tensvode `/v1` base URL strictly for formal evaluation (`--require-tv-manifest`).
+///
+/// Fails closed if any supplied source (`api_url`, `PRX_TENSVODE_BASE_URL`, `TENSVODE_BASE_URL`,
+/// or `manifest_endpoint`) is not a valid `http`/`https` Tensvode `/v1` or `/v1/chat/completions`
+/// URL, or if any two supplied sources disagree after normalization.
+pub fn resolve_tensvode_base_url_strict(
+    endpoint_override: Option<&str>,
+    prx_env: Option<&str>,
+    tv_env: Option<&str>,
+    manifest_endpoint: Option<&str>,
+) -> anyhow::Result<String> {
+    fn validate_and_normalize_strict_source(label: &str, raw: &str) -> anyhow::Result<String> {
+        let trimmed = raw.trim();
+        let parsed = reqwest::Url::parse(trimmed)
+            .map_err(|err| anyhow::anyhow!("strict Tensvode {label} is not a valid URL: {err}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+            anyhow::bail!("strict Tensvode {label} must use http or https with a host");
+        }
+        let path = parsed.path().trim_end_matches('/');
+        if !matches!(path, "" | "/v1" | "/v1/chat/completions") {
+            anyhow::bail!(
+                "strict Tensvode {label} has unsupported endpoint path '{path}'; expected /v1 or /v1/chat/completions"
+            );
+        }
+        Ok(normalize_tensvode_base_url(trimmed))
+    }
+
+    let mut chosen: Option<(&'static str, String)> = None;
+    let sources: [(&'static str, Option<&str>); 4] = [
+        ("config.api_url", endpoint_override),
+        (TENSVODE_BASE_URL_ENV, prx_env),
+        (TENSVODE_BASE_URL_FALLBACK_ENV, tv_env),
+        ("manifest.endpoint", manifest_endpoint),
+    ];
+    for (label, raw_opt) in sources {
+        let Some(raw) = raw_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let normalized = validate_and_normalize_strict_source(label, raw)?;
+        if let Some((prev_label, ref prev_url)) = chosen {
+            if prev_url != &normalized {
+                anyhow::bail!(
+                    "strict Tensvode endpoint conflict: {prev_label} ({prev_url}) disagrees with {label} ({normalized})"
+                );
+            }
+        } else {
+            chosen = Some((label, normalized));
+        }
+    }
+
+    Ok(chosen.map_or_else(|| TENSVODE_DEFAULT_BASE_URL.to_string(), |(_, url)| url))
+}
+
 /// Resolve the Tensvode `/v1` base URL from explicit `endpoint_override`, environment variables
 /// (`PRX_TENSVODE_BASE_URL`, then `TENSVODE_BASE_URL`), or [`TENSVODE_DEFAULT_BASE_URL`].
 #[must_use]

@@ -62,6 +62,24 @@ pub struct TensvodeExpectedIdentity {
     pub quant_codec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abliteration_patch_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_file_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_plan_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_param_map_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_gate_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_calibration_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_profile_generation: Option<u64>,
     #[serde(default)]
     pub allow_demo_model: bool,
     #[serde(default)]
@@ -94,6 +112,24 @@ pub struct TensvodeObservedIdentity {
     pub quant_codec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abliteration_patch_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_map_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
     #[serde(default)]
     pub quantization: Option<String>,
     #[serde(default)]
@@ -178,6 +214,15 @@ struct ParsedMetadata {
     jev_head_sha256: Option<String>,
     quant_codec: Option<String>,
     abliteration_patch_sha256: Option<String>,
+    file_sha256: Option<String>,
+    plan_sha256: Option<String>,
+    param_map_sha256: Option<String>,
+    gate_sha256: Option<String>,
+    calibration_sha256: Option<String>,
+    role: Option<String>,
+    device: Option<String>,
+    model_generation: Option<String>,
+    profile_generation: Option<u64>,
     quantization: Option<String>,
     context_length: Option<u64>,
     is_demo_model: Option<bool>,
@@ -195,7 +240,7 @@ fn non_empty_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 
 fn nested_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     non_empty_str(value, keys).or_else(|| {
-        ["identity", "metadata", "j1"]
+        ["tensvode_identity", "identity", "metadata", "j1"]
             .iter()
             .find_map(|container| value.get(*container).and_then(|sub| non_empty_str(sub, keys)))
     })
@@ -204,7 +249,7 @@ fn nested_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 fn nested_u64(value: &Value, keys: &[&str]) -> Option<u64> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_u64));
     direct(value).or_else(|| {
-        ["identity", "metadata", "j1"]
+        ["tensvode_identity", "identity", "metadata", "j1"]
             .iter()
             .find_map(|container| value.get(*container).and_then(direct))
     })
@@ -213,26 +258,70 @@ fn nested_u64(value: &Value, keys: &[&str]) -> Option<u64> {
 fn nested_bool(value: &Value, keys: &[&str]) -> Option<bool> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_bool));
     direct(value).or_else(|| {
-        ["identity", "metadata", "j1"]
+        ["tensvode_identity", "identity", "metadata", "j1"]
             .iter()
             .find_map(|container| value.get(*container).and_then(direct))
     })
 }
 
 fn parse_metadata(value: &Value) -> ParsedMetadata {
+    let model_generation = nested_str(value, &["model_generation", "generation"])
+        .map(ToOwned::to_owned)
+        .or_else(|| nested_u64(value, &["model_generation", "generation"]).map(|n| n.to_string()));
     ParsedMetadata {
         model_id: nested_str(value, &["id", "model_id", "model"]).map(ToOwned::to_owned),
-        backend: nested_str(value, &["backend", "runtime_backend"]).map(ToOwned::to_owned),
-        base_sha256: nested_str(value, &["base_sha256", "base_model_sha256", "weights_sha256"]).map(ToOwned::to_owned),
+        backend: nested_str(value, &["executed_backend", "backend", "runtime_backend"]).map(ToOwned::to_owned),
+        base_sha256: nested_str(
+            value,
+            &[
+                "base_sha256",
+                "base_model_sha256",
+                "weights_sha256",
+                "file_sha256",
+                "payload_sha256",
+            ],
+        )
+        .map(ToOwned::to_owned),
         adapter_sha256: nested_str(value, &["adapter_sha256", "lora_sha256"]).map(ToOwned::to_owned),
         tokenizer_sha256: nested_str(value, &["tokenizer_sha256"]).map(ToOwned::to_owned),
         template_sha256: nested_str(value, &["template_sha256", "chat_template_sha256"]).map(ToOwned::to_owned),
-        compose_graph_sha256: nested_str(value, &["compose_graph_sha256"]).map(ToOwned::to_owned),
+        compose_graph_sha256: nested_str(value, &["compose_graph_sha256", "graph_sha256"]).map(ToOwned::to_owned),
         jev_head_sha256: nested_str(value, &["jev_head_sha256"]).map(ToOwned::to_owned),
         quant_codec: nested_str(value, &["quant_codec", "quantization_codec"]).map(ToOwned::to_owned),
         abliteration_patch_sha256: nested_str(value, &["abliteration_patch_sha256"]).map(ToOwned::to_owned),
+        file_sha256: nested_str(
+            value,
+            &["file_sha256", "payload_sha256", "base_sha256", "base_model_sha256"],
+        )
+        .map(ToOwned::to_owned),
+        plan_sha256: nested_str(value, &["plan_sha256", "profile_plan_sha256"]).map(ToOwned::to_owned),
+        param_map_sha256: nested_str(value, &["param_map_sha256"]).map(ToOwned::to_owned),
+        gate_sha256: nested_str(value, &["gate_sha256", "ouro_gate_sha256"]).map(ToOwned::to_owned),
+        calibration_sha256: nested_str(value, &["calibration_sha256"]).map(ToOwned::to_owned),
+        role: nested_str(value, &["role", "fusion_profile", "profile_role"]).map(ToOwned::to_owned),
+        device: nested_str(
+            value,
+            &[
+                "device",
+                "executed_backend",
+                "accelerator",
+                "backend",
+                "runtime_backend",
+            ],
+        )
+        .map(ToOwned::to_owned),
+        model_generation,
+        profile_generation: nested_u64(value, &["profile_generation"]),
         quantization: nested_str(value, &["quantization", "quant"]).map(ToOwned::to_owned),
-        context_length: nested_u64(value, &["context_length", "max_context_length", "n_ctx"]),
+        context_length: nested_u64(
+            value,
+            &[
+                "context_baseline_tokens",
+                "context_length",
+                "max_context_length",
+                "n_ctx",
+            ],
+        ),
         is_demo_model: nested_bool(value, &["is_demo_model", "demo_model", "is_tier0"]),
     }
 }
@@ -313,14 +402,16 @@ fn select_model_entry<'a>(models: &'a [Value], expected_model_id: &str) -> Optio
 fn merge_observed_identity(
     model_meta: ParsedMetadata,
     health_meta: Option<ParsedMetadata>,
+    profile_meta: Option<ParsedMetadata>,
 ) -> Option<TensvodeObservedIdentity> {
     let model_id = model_meta.model_id?;
     let health = health_meta.unwrap_or_default();
+    let profile = profile_meta.unwrap_or_default();
     let health_backend_is_tier0 = health
         .backend
         .as_deref()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("tier0"));
-    let backend = model_meta.backend.or(health.backend);
+    let backend = model_meta.backend.or(health.backend).or(profile.backend);
     let reported_demo =
         if model_meta.is_demo_model == Some(true) || health.is_demo_model == Some(true) || health_backend_is_tier0 {
             Some(true)
@@ -331,16 +422,53 @@ fn merge_observed_identity(
     Some(TensvodeObservedIdentity {
         model_id,
         backend,
-        base_sha256: model_meta.base_sha256.or(health.base_sha256),
-        adapter_sha256: model_meta.adapter_sha256.or(health.adapter_sha256),
-        tokenizer_sha256: model_meta.tokenizer_sha256.or(health.tokenizer_sha256),
-        template_sha256: model_meta.template_sha256.or(health.template_sha256),
-        compose_graph_sha256: model_meta.compose_graph_sha256.or(health.compose_graph_sha256),
-        jev_head_sha256: model_meta.jev_head_sha256.or(health.jev_head_sha256),
-        quant_codec: model_meta.quant_codec.or(health.quant_codec),
+        base_sha256: model_meta.base_sha256.or(health.base_sha256).or(profile.base_sha256),
+        adapter_sha256: model_meta
+            .adapter_sha256
+            .or(health.adapter_sha256)
+            .or(profile.adapter_sha256),
+        tokenizer_sha256: model_meta
+            .tokenizer_sha256
+            .or(health.tokenizer_sha256)
+            .or(profile.tokenizer_sha256),
+        template_sha256: model_meta
+            .template_sha256
+            .or(health.template_sha256)
+            .or(profile.template_sha256),
+        compose_graph_sha256: model_meta
+            .compose_graph_sha256
+            .or(health.compose_graph_sha256)
+            .or(profile.compose_graph_sha256),
+        jev_head_sha256: model_meta
+            .jev_head_sha256
+            .or(health.jev_head_sha256)
+            .or(profile.jev_head_sha256),
+        quant_codec: model_meta.quant_codec.or(health.quant_codec).or(profile.quant_codec),
         abliteration_patch_sha256: model_meta
             .abliteration_patch_sha256
-            .or(health.abliteration_patch_sha256),
+            .or(health.abliteration_patch_sha256)
+            .or(profile.abliteration_patch_sha256),
+        file_sha256: model_meta.file_sha256.or(health.file_sha256).or(profile.file_sha256),
+        plan_sha256: profile.plan_sha256.or(model_meta.plan_sha256).or(health.plan_sha256),
+        param_map_sha256: profile
+            .param_map_sha256
+            .or(model_meta.param_map_sha256)
+            .or(health.param_map_sha256),
+        gate_sha256: profile.gate_sha256.or(model_meta.gate_sha256).or(health.gate_sha256),
+        calibration_sha256: profile
+            .calibration_sha256
+            .or(model_meta.calibration_sha256)
+            .or(health.calibration_sha256),
+        role: profile.role.or(model_meta.role).or(health.role),
+        device: model_meta.device.or(health.device).or(profile.device),
+        model_generation: model_meta
+            .model_generation
+            .or(health.model_generation)
+            .or(profile.model_generation),
+        profile_generation: profile
+            .profile_generation
+            .or(model_meta.profile_generation)
+            .or(health.profile_generation),
         quantization: model_meta.quantization.or(health.quantization),
         context_length: model_meta.context_length.or(health.context_length),
         is_demo_model,
@@ -609,6 +737,10 @@ pub async fn probe_tensvode_j1(
         Some(url) => fetch_optional_health(client, &url).await,
         None => None,
     };
+    let profile_meta = match endpoint_url(&raw_endpoint, "/tensvode/profile/status") {
+        Some(url) => fetch_optional_health(client, &url).await,
+        None => None,
+    };
 
     let models_response = match client.get(&models_url).send().await {
         Ok(resp) => resp,
@@ -718,7 +850,7 @@ pub async fn probe_tensvode_j1(
         };
     };
 
-    let Some(observed) = merge_observed_identity(parse_metadata(selected_entry), health_meta) else {
+    let Some(observed) = merge_observed_identity(parse_metadata(selected_entry), health_meta, profile_meta) else {
         failure_reasons.push("model_discovery_missing_id: /v1/models entry missing model id".to_string());
         return TensvodeJ1Receipt {
             run_id: expected.run_id.clone(),
@@ -800,6 +932,62 @@ pub async fn probe_tensvode_j1(
         observed.abliteration_patch_sha256.as_deref(),
         &mut failure_reasons,
     );
+    verify_expected_sha(
+        "file_sha256",
+        expected.expected_file_sha256.as_deref(),
+        observed.file_sha256.as_deref().or(observed.base_sha256.as_deref()),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "plan_sha256",
+        expected.expected_plan_sha256.as_deref(),
+        observed.plan_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "param_map_sha256",
+        expected.expected_param_map_sha256.as_deref(),
+        observed.param_map_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "gate_sha256",
+        expected.expected_gate_sha256.as_deref(),
+        observed.gate_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "calibration_sha256",
+        expected.expected_calibration_sha256.as_deref(),
+        observed.calibration_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_codec(
+        "role",
+        expected.expected_role.as_deref(),
+        observed.role.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_codec(
+        "device",
+        expected.expected_device.as_deref(),
+        observed.device.as_deref().or(observed.backend.as_deref()),
+        &mut failure_reasons,
+    );
+    verify_expected_codec(
+        "model_generation",
+        expected.expected_model_generation.as_deref(),
+        observed.model_generation.as_deref(),
+        &mut failure_reasons,
+    );
+    if let Some(expected_prof_gen) = expected.expected_profile_generation
+        && observed.profile_generation != Some(expected_prof_gen)
+    {
+        failure_reasons.push(format!(
+            "profile_generation_mismatch: expected {expected_prof_gen}, observed {:?}",
+            observed.profile_generation
+        ));
+    }
 
     let mut semantic_probe_ok = None;
     let mut tool_call_probe_ok = None;

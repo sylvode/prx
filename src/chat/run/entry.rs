@@ -36,6 +36,60 @@ pub async fn run(
     .map(|_| ())
 }
 
+/// Interactive or plain chat entry point with optional strict Tensvode evaluation manifest and receipt logging.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_eval(
+    mut config: Config,
+    provider: Option<String>,
+    model: Option<String>,
+    temperature: f64,
+    plain: bool,
+    session: Option<String>,
+    list: bool,
+    shutdown: CancellationToken,
+    eval_options: crate::providers::tensvode_strict::ChatEvaluationOptions,
+) -> anyhow::Result<()> {
+    let resolved_provider = provider
+        .as_deref()
+        .unwrap_or_else(|| crate::providers::selection::default_provider(&config))
+        .to_owned();
+    let resolved_model = model
+        .as_deref()
+        .unwrap_or_else(|| crate::providers::selection::default_model(&config))
+        .to_owned();
+    let eval_session = crate::providers::tensvode_strict::StrictTvEvalSession::build(
+        &eval_options,
+        &resolved_provider,
+        &resolved_model,
+        config.api_url.as_deref(),
+        &config.reliability,
+    )?;
+    if eval_session.as_ref().is_some_and(|s| !s.allows_retries()) {
+        config.reliability.provider_retries = 0;
+    }
+    let result = crate::providers::tensvode_strict::scope_tv_eval_session(
+        eval_session.clone(),
+        super::run_internal(
+            config,
+            provider,
+            model,
+            temperature,
+            plain,
+            session,
+            list,
+            shutdown,
+            None,
+            None,
+        ),
+    )
+    .await
+    .map(|_| ());
+    if let (Err(err), Some(eval)) = (&result, eval_session.as_ref()) {
+        eval.record_turn_summary(None, "failed", Some(1), Some(&err.to_string()));
+    }
+    result
+}
+
 /// Only the direct OS command supplies these bounded bootstrap intentions.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_controlled(

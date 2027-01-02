@@ -351,14 +351,23 @@ pub(super) async fn run_streaming_provider_turn(
                     }
                     .into());
                 };
+                let eval_session = crate::providers::tensvode_strict::current_tv_eval_session();
+                let max_retries = if eval_session.as_ref().is_some_and(|s| !s.allows_retries()) {
+                    0
+                } else {
+                    SHARED_STREAM_NETWORK_RETRIES
+                };
                 network_attempt = network_attempt.saturating_add(1);
-                if network_attempt > SHARED_STREAM_NETWORK_RETRIES {
+                if network_attempt > max_retries {
                     return Err(StreamingProviderFailure {
-                        message: format!("network retries exhausted ({SHARED_STREAM_NETWORK_RETRIES}): {stream_error}"),
+                        message: format!("network retries exhausted ({max_retries}): {stream_error}"),
                         retryable: false,
                         after_model_output: emitted_model_output,
                     }
                     .into());
+                }
+                if let Some(ref eval) = eval_session {
+                    eval.note_retry();
                 }
                 if emitted_model_output {
                     tracing::warn!(

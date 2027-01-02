@@ -528,10 +528,10 @@ pub fn retry_after_ms_from_headers(headers: &reqwest::header::HeaderMap) -> Opti
 }
 
 /// Extract a sanitized upstream request/response identifier from HTTP headers
-/// (`x-request-id` or `request-id`).
+/// (`x-tv-request-id`, `x-request-id`, or `request-id`).
 #[must_use]
 pub fn response_id_from_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    for name in ["x-request-id", "request-id"] {
+    for name in ["x-tv-request-id", "x-request-id", "request-id"] {
         if let Some(raw) = headers.get(name).and_then(|value| value.to_str().ok())
             && let Some(id) = crate::llm::route_decision::sanitize_provider_response_id(raw)
         {

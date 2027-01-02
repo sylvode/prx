@@ -122,6 +122,7 @@ pub(crate) enum Response {
         status: reqwest::StatusCode,
         retry_after_ms: Option<u64>,
         response_id: Option<String>,
+        tv_headers: Box<super::tensvode_strict::ObservedTvHeaders>,
         body: Vec<u8>,
     },
 }
@@ -144,6 +145,20 @@ impl Response {
         match self {
             Self::Live(r) => super::traits::response_id_from_headers(r.headers()),
             Self::Accounted { response_id, .. } => response_id.clone(),
+        }
+    }
+    /// Echoed `x-tv-request-id` correlation header from Tensvode, if present.
+    pub(crate) fn header_tv_request_id(&self) -> Option<String> {
+        match self {
+            Self::Live(r) => super::tensvode_strict::header_tv_request_id_from_headers(r.headers()),
+            Self::Accounted { tv_headers, .. } => tv_headers.request_id.clone(),
+        }
+    }
+    /// All Tensvode `x-tv-*` identity headers observed on this HTTP response.
+    pub(crate) fn observed_tv_headers(&self) -> super::tensvode_strict::ObservedTvHeaders {
+        match self {
+            Self::Live(r) => super::tensvode_strict::ObservedTvHeaders::from_header_map(r.headers()),
+            Self::Accounted { tv_headers, .. } => (**tv_headers).clone(),
         }
     }
     pub(crate) async fn text(self) -> anyhow::Result<String> {
@@ -250,6 +265,7 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
         let status = response.status();
         let retry_after_ms = super::traits::retry_after_ms_from_headers(response.headers());
         let response_id = super::traits::response_id_from_headers(response.headers());
+        let tv_headers = super::tensvode_strict::ObservedTvHeaders::from_header_map(response.headers());
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             receipt
@@ -257,11 +273,11 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
                 .map_err(|e| e.context(AccountingRefusal))?;
             body.extend_from_slice(&chunk);
         }
-        Ok::<_, anyhow::Error>((status, retry_after_ms, response_id, body, receipt))
+        Ok::<_, anyhow::Error>((status, retry_after_ms, response_id, tv_headers, body, receipt))
     })
     .await
     .map_err(|_| AccountingRefusal)??;
-    let (status, retry_after_ms, response_id, body, receipt) = response;
+    let (status, retry_after_ms, response_id, tv_headers, body, receipt) = response;
     // Parse accounting independently of semantic response decoding. A malformed
     // choice/data object must not discard otherwise reported billable usage.
     if let Some(usage) = reported_usage(&body, kind) {
@@ -271,6 +287,7 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
         status,
         retry_after_ms,
         response_id,
+        tv_headers: Box::new(tv_headers),
         body,
     })
 }

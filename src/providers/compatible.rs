@@ -8,7 +8,10 @@ use usage::OpenAiCompatibleUsage;
 
 #[cfg(test)]
 use sse::{ToolCallBuffer, apply_tool_call_deltas, flush_tool_call_buffer, parse_sse_line};
-use sse::{build_responses_prompt, extract_responses_text, parse_chat_response_body, parse_responses_response_body};
+use sse::{
+    build_responses_prompt, extract_responses_text, parse_chat_response_body, parse_responses_response_body,
+    sse_bytes_to_chunks_with_eval,
+};
 pub(crate) use sse::{forward_stream_until_closed, spawn_until_closed, sse_bytes_to_chunks};
 use wire::{
     ApiChatRequest, ApiChatResponse, Function, Message, NativeChatRequest, NativeContentPart, NativeImageUrl,
@@ -749,17 +752,48 @@ impl adapter_types::CompatibleEndpointAdapter {
         copy
     }
 
+    #[cfg(test)]
     pub(self) fn parse_native_response(
         &self,
         reply_msg: ResponseMessage,
         registered_tools: Option<SpecSlice<'_>>,
     ) -> ProviderChatResponse {
+        self.parse_native_response_with_mode(reply_msg, registered_tools, false)
+            .unwrap_or_else(|_| StructuredReply {
+                text: None,
+                tool_calls: Vec::new(),
+                reasoning_content: None,
+            })
+    }
+
+    pub(self) fn parse_native_response_with_mode(
+        &self,
+        reply_msg: ResponseMessage,
+        registered_tools: Option<SpecSlice<'_>>,
+        strict: bool,
+    ) -> anyhow::Result<ProviderChatResponse> {
         let mut extracted_calls = Vec::new();
         for wire_tc in reply_msg.tool_calls.unwrap_or_default() {
-            let Some(fn_part) = wire_tc.function else { continue };
-            let Some(fn_name) = fn_part.name else { continue };
+            let Some(fn_part) = wire_tc.function else {
+                if strict {
+                    anyhow::bail!("strict Tensvode response contains tool_call without function object");
+                }
+                continue;
+            };
+            let Some(fn_name) = fn_part.name else {
+                if strict {
+                    anyhow::bail!("strict Tensvode response contains tool_call without function.name");
+                }
+                continue;
+            };
             let fn_args = fn_part.arguments.unwrap_or_else(|| "{}".to_owned());
-            let call_id = wire_tc.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let call_id = match wire_tc.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => id.to_owned(),
+                None if strict => {
+                    anyhow::bail!("strict Tensvode response tool_call '{fn_name}' is missing server-assigned id");
+                }
+                None => uuid::Uuid::new_v4().to_string(),
+            };
             extracted_calls.push(ProviderToolCall {
                 id: call_id,
                 name: fn_name,
@@ -767,7 +801,12 @@ impl adapter_types::CompatibleEndpointAdapter {
             });
         }
 
-        if extracted_calls.is_empty()
+        if strict && !extracted_calls.is_empty() {
+            super::tensvode_strict::validate_strict_tool_calls(&extracted_calls)?;
+        }
+
+        if !strict
+            && extracted_calls.is_empty()
             && self.tool_call_dialect() == super::ToolCallDialect::XmlFunctionTags
             && let Some(prose) = reply_msg.content.as_deref()
         {
@@ -814,11 +853,11 @@ impl adapter_types::CompatibleEndpointAdapter {
             }
         }
 
-        StructuredReply {
+        Ok(StructuredReply {
             text: reply_msg.content,
             tool_calls: extracted_calls,
             reasoning_content: reply_msg.reasoning_content,
-        }
+        })
     }
 
     pub(self) fn build_streaming_history_request(
@@ -872,6 +911,18 @@ impl adapter_types::CompatibleEndpointAdapter {
         };
 
         let target_url = self.chat_completions_url();
+        let eval_session = super::tensvode_strict::current_tv_eval_session();
+        let strict_mode = eval_session.as_ref().is_some_and(|s| s.is_strict());
+        let http_client = self.make_client();
+        let eval_attempt = if let Some(ref eval) = eval_session {
+            Some(
+                eval.prepare_request_attempt(&http_client, &target_url, model_id, &prepared_turns, req.tools, false)
+                    .await?,
+            )
+        } else {
+            None
+        };
+
         let wire_doc = super::parameter_wire::request(
             self.configured_label.as_deref().unwrap_or(&self.name),
             super::parameter_wire::Format::Compatible,
@@ -879,10 +930,40 @@ impl adapter_types::CompatibleEndpointAdapter {
             &payload,
         );
 
-        let authed_post = self.attach_auth(self.make_client().post(&target_url), token);
+        let mut authed_post = self.attach_auth(http_client.post(&target_url), token);
+        if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+            authed_post = eval.apply_request_headers(authed_post, attempt);
+        }
         let kind = super::attempt_accounting::PhysicalKind::Chat;
-        let http_reply =
-            super::attempt_accounting::send_json(authed_post, model_id, &target_url, token, &wire_doc, kind).await?;
+        let http_reply = match super::attempt_accounting::send_json(
+            authed_post,
+            model_id,
+            &target_url,
+            token,
+            &wire_doc,
+            kind,
+        )
+        .await
+        {
+            Ok(reply) => reply,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("transport_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
 
         if !http_reply.status().is_success() {
             let code = http_reply.status();
@@ -900,7 +981,7 @@ impl adapter_types::CompatibleEndpointAdapter {
                 "compatible chat endpoint returned non-success status"
             );
 
-            if Self::is_native_tool_schema_unsupported(code, &clean_err) {
+            if !strict_mode && Self::is_native_tool_schema_unsupported(code, &clean_err) {
                 tracing::warn!("endpoint rejected native tools field; retrying with prompt-guided XML instructions");
                 let guided_turns = Self::with_prompt_guided_tool_instructions(req.messages, req.tools);
                 let reply_prose = self.chat_with_history(&guided_turns, model_id, temp).await?;
@@ -909,7 +990,7 @@ impl adapter_types::CompatibleEndpointAdapter {
                 return Ok((plain_text_chat_response(reply_prose), meter.finish(), None));
             }
 
-            if code == StatusCode::NOT_FOUND && self.allow_responses_fallback {
+            if !strict_mode && code == StatusCode::NOT_FOUND && self.allow_responses_fallback {
                 return match self.chat_via_responses(token, &prepared_turns, model_id).await {
                     Ok(reply_prose) => {
                         let mut meter = ProviderUsageAccumulator::new();
@@ -924,6 +1005,20 @@ impl adapter_types::CompatibleEndpointAdapter {
             }
 
             let formatted_err = format!("{label} API error ({code}): {clean_err}");
+            if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                eval.record_request_attempt(
+                    attempt,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    "",
+                    super::tensvode_strict::MonotonicClockRecord::default(),
+                    "protocol_error",
+                    Some("http_non_success"),
+                    Some(&formatted_err),
+                );
+            }
             if Self::names_a_root_combinator_rejection(code, &clean_err)
                 && let Some(hint) = self.root_combinator_declaration_hint(model_id)
             {
@@ -936,17 +1031,119 @@ impl adapter_types::CompatibleEndpointAdapter {
             return Err(super::with_retry_after(formatted_err, hint_ms));
         }
 
+        let observed_tv_headers = http_reply.observed_tv_headers();
+        let header_tv_req_id = http_reply.header_tv_request_id();
         let header_id = http_reply.header_response_id();
-        let decoded: ApiChatResponse = http_reply.parse_native().await?;
+        let decoded: ApiChatResponse = match http_reply.parse_native().await {
+            Ok(d) => d,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        header_tv_req_id.as_deref().or(header_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("decode_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
+        let observed_model = decoded.model.clone();
         let response_id = decoded
             .id
             .as_deref()
             .and_then(sanitize_provider_response_id)
             .or(header_id);
         let reported_usage = decoded.usage.and_then(OpenAiCompatibleUsage::into_reported);
-        let first_msg = take_primary_choice_message(&self.name, decoded)?;
+        let first_msg = match take_primary_choice_message(&self.name, decoded) {
+            Ok(msg) => msg,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        observed_model.as_deref(),
+                        response_id.as_deref().or(header_tv_req_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("empty_choices"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
 
-        let structured = self.parse_native_response(first_msg, req.tools);
+        let structured = match self.parse_native_response_with_mode(first_msg, req.tools, strict_mode) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        observed_model.as_deref(),
+                        response_id.as_deref().or(header_tv_req_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("strict_tool_call_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
+        if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+            let visible_text = structured
+                .text
+                .as_deref()
+                .map(wire::strip_think_tags)
+                .unwrap_or_default();
+            if let Err(err) = eval.verify_response_integrity(
+                attempt,
+                observed_model.as_deref(),
+                header_tv_req_id.as_deref(),
+                response_id.as_deref(),
+                Some(&observed_tv_headers),
+                &structured.tool_calls,
+            ) {
+                let detail = err.to_string();
+                eval.record_request_attempt(
+                    attempt,
+                    observed_model.as_deref(),
+                    response_id.as_deref().or(header_tv_req_id.as_deref()),
+                    Some(observed_tv_headers),
+                    &structured.tool_calls,
+                    &visible_text,
+                    super::tensvode_strict::MonotonicClockRecord::default(),
+                    "protocol_error",
+                    Some("response_integrity_failed"),
+                    Some(&detail),
+                );
+                return Err(err);
+            }
+            eval.record_request_attempt(
+                attempt,
+                observed_model.as_deref(),
+                response_id.as_deref().or(header_tv_req_id.as_deref()),
+                Some(observed_tv_headers),
+                &structured.tool_calls,
+                &visible_text,
+                super::tensvode_strict::MonotonicClockRecord::default(),
+                "completed",
+                None,
+                None,
+            );
+        }
         let final_usage = reported_usage.unwrap_or_else(|| {
             let char_total = structured.text.as_deref().map_or(0, |s| s.chars().count())
                 + structured.reasoning_content.as_deref().map_or(0, |s| s.chars().count());
@@ -1082,7 +1279,10 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             let raw_err = super::read_error_body(http_reply).await;
             let clean_err = super::sanitize_api_error(&raw_err);
 
-            if code == StatusCode::NOT_FOUND && self.allow_responses_fallback {
+            let strict_mode = super::tensvode_strict::current_tv_eval_session()
+                .as_ref()
+                .is_some_and(|s| s.is_strict());
+            if !strict_mode && code == StatusCode::NOT_FOUND && self.allow_responses_fallback {
                 return match self.chat_via_responses(token, &fallback_turns, m).await {
                     Ok(prose) => Ok(prose),
                     Err(resp_err) => Err(anyhow::anyhow!(
@@ -1133,7 +1333,10 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             super::attempt_accounting::send_json(authed_post, m, &target_url, token, &wire_doc, kind).await?;
 
         if !http_reply.status().is_success() {
-            if http_reply.status() == StatusCode::NOT_FOUND && self.allow_responses_fallback {
+            let strict_mode = super::tensvode_strict::current_tv_eval_session()
+                .as_ref()
+                .is_some_and(|s| s.is_strict());
+            if !strict_mode && http_reply.status() == StatusCode::NOT_FOUND && self.allow_responses_fallback {
                 return match self.chat_via_responses(token, &prepared, m).await {
                     Ok(prose) => Ok(prose),
                     Err(resp_err) if super::attempt_accounting::is_local_refusal(&resp_err) => Err(resp_err),
@@ -1183,6 +1386,14 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             Ok(resp) => resp,
             Err(transport_err) => {
                 let clean_err = transport_err.without_url();
+                let strict_mode = super::tensvode_strict::current_tv_eval_session()
+                    .as_ref()
+                    .is_some_and(|s| s.is_strict());
+                if strict_mode {
+                    return Err(anyhow::anyhow!(
+                        "{label} native tool transport error (fallback forbidden in strict mode): {clean_err}"
+                    ));
+                }
                 let shown_provider = crate::security::redaction::redact_provider_text(label);
                 tracing::event!(
                     tracing::Level::WARN,
@@ -1295,10 +1506,30 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
         let display_label = self.name.clone();
         let param_key = self.configured_label.clone().unwrap_or_else(|| self.name.clone());
         let count_tokens = op.count_tokens;
+        let eval_session = super::tensvode_strict::current_tv_eval_session();
+        let mut eval_turns = Vec::with_capacity(2);
+        if let Some(sys_text) = sy {
+            eval_turns.push(ChatMessage::system(sys_text));
+        }
+        eval_turns.push(ChatMessage::user(pr));
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(STREAM_BRIDGE_CAPACITY);
 
         spawn_until_closed(tx.clone(), async move {
+            let eval_attempt = if let Some(ref eval) = eval_session {
+                match eval
+                    .prepare_request_attempt(&http, &target_url, &payload.model, &eval_turns, None, true)
+                    .await
+                {
+                    Ok(attempt) => Some(attempt),
+                    Err(err) => {
+                        let _ = tx.send(Err(StreamError::Provider(err.to_string()))).await;
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let call = super::liveness::CallStart::now();
             let first_doc = super::parameter_wire::request(
                 &param_key,
@@ -1306,12 +1537,17 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                 &payload.model,
                 &payload,
             );
-            let first_req =
+            let mut first_req =
                 Self::attach_auth_with_style(http.post(&target_url).json(&first_doc), &style, token.as_deref())
                     .header("Accept", "text/event-stream");
+            if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                first_req = eval.apply_request_headers(first_req, attempt);
+            }
 
+            let allow_stream_opts_retry = eval_session.as_ref().is_none_or(|e| e.allows_retries());
             let mut opened = call.send(STREAM_DECODER_LABEL, first_req).await;
-            if let Ok(ref resp) = opened
+            if allow_stream_opts_retry
+                && let Ok(ref resp) = opened
                 && !resp.status().is_success()
                 && payload.stream_options.is_some()
                 && Self::stream_options_retry_status(resp.status())
@@ -1319,6 +1555,9 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                 let rejected_code = resp.status();
                 let shown_label = crate::security::redaction::redact_provider_text(&display_label);
                 tracing::debug!(provider = %shown_label, code = %rejected_code, "retrying SSE stream without stream_options");
+                if let Some(ref eval) = eval_session {
+                    eval.note_retry();
+                }
 
                 let mut retry_payload = payload;
                 retry_payload.stream_options = None;
@@ -1328,22 +1567,55 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                     &retry_payload.model,
                     &retry_payload,
                 );
-                let retry_req =
+                let mut retry_req =
                     Self::attach_auth_with_style(http.post(&target_url).json(&retry_doc), &style, token.as_deref())
                         .header("Accept", "text/event-stream");
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    retry_req = eval.apply_request_headers(retry_req, attempt);
+                }
                 opened = call.send(STREAM_DECODER_LABEL, retry_req).await;
             }
 
             match opened {
                 Err(stream_err) => {
+                    if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                        eval.record_request_attempt(
+                            attempt,
+                            None,
+                            None,
+                            None,
+                            &[],
+                            "",
+                            super::tensvode_strict::MonotonicClockRecord::default(),
+                            "protocol_error",
+                            Some("stream_connect_error"),
+                            Some(&stream_err.to_string()),
+                        );
+                    }
                     let _ = tx.send(Err(stream_err)).await;
                 }
                 Ok(http_resp) if !http_resp.status().is_success() => {
                     let api_err = super::stream_api_error(&display_label, http_resp).await;
+                    if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                        eval.record_request_attempt(
+                            attempt,
+                            None,
+                            None,
+                            None,
+                            &[],
+                            "",
+                            super::tensvode_strict::MonotonicClockRecord::default(),
+                            "protocol_error",
+                            Some("stream_http_error"),
+                            Some(&api_err.to_string()),
+                        );
+                    }
                     let _ = tx.send(Err(api_err)).await;
                 }
                 Ok(http_resp) => {
-                    forward_stream_until_closed(sse_bytes_to_chunks(http_resp, count_tokens), &tx).await;
+                    let eval_ctx = eval_session.zip(eval_attempt);
+                    forward_stream_until_closed(sse_bytes_to_chunks_with_eval(http_resp, count_tokens, eval_ctx), &tx)
+                        .await;
                 }
             }
         });
@@ -1361,6 +1633,17 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
         };
 
         let count_tokens = opts.count_tokens;
+        let eval_session = super::tensvode_strict::current_tv_eval_session();
+        let eval_tools = opts.tools.clone();
+        let eval_turns = if eval_session.is_some() {
+            if self.fold_system_into_user {
+                Self::flatten_system_messages(h)
+            } else {
+                h.to_vec()
+            }
+        } else {
+            Vec::new()
+        };
         let payload = match self.build_streaming_history_request(h, m, temp, opts) {
             Ok(built) => built,
             Err(lower_err) => {
@@ -1383,6 +1666,27 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(STREAM_BRIDGE_CAPACITY);
 
         spawn_until_closed(tx.clone(), async move {
+            let eval_attempt = if let Some(ref eval) = eval_session {
+                match eval
+                    .prepare_request_attempt(
+                        &http,
+                        &target_url,
+                        &payload.model,
+                        &eval_turns,
+                        eval_tools.as_deref(),
+                        true,
+                    )
+                    .await
+                {
+                    Ok(attempt) => Some(attempt),
+                    Err(err) => {
+                        let _ = tx.send(Err(StreamError::Provider(err.to_string()))).await;
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let call = super::liveness::CallStart::now();
             let first_doc = super::parameter_wire::request(
                 &param_key,
@@ -1390,12 +1694,17 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                 &payload.model,
                 &payload,
             );
-            let first_req =
+            let mut first_req =
                 Self::attach_auth_with_style(http.post(&target_url).json(&first_doc), &style, token.as_deref())
                     .header("Accept", "text/event-stream");
+            if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                first_req = eval.apply_request_headers(first_req, attempt);
+            }
 
+            let allow_stream_opts_retry = eval_session.as_ref().is_none_or(|e| e.allows_retries());
             let mut opened = call.send(STREAM_DECODER_LABEL, first_req).await;
-            if let Ok(ref resp) = opened
+            if allow_stream_opts_retry
+                && let Ok(ref resp) = opened
                 && !resp.status().is_success()
                 && payload.stream_options.is_some()
                 && Self::stream_options_retry_status(resp.status())
@@ -1403,6 +1712,9 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                 let rejected_code = resp.status();
                 let shown_label = crate::security::redaction::redact_provider_text(&display_label);
                 tracing::debug!(provider = %shown_label, code = %rejected_code, "retrying history SSE stream without stream_options");
+                if let Some(ref eval) = eval_session {
+                    eval.note_retry();
+                }
 
                 let mut retry_payload = payload;
                 retry_payload.stream_options = None;
@@ -1412,14 +1724,31 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                     &retry_payload.model,
                     &retry_payload,
                 );
-                let retry_req =
+                let mut retry_req =
                     Self::attach_auth_with_style(http.post(&target_url).json(&retry_doc), &style, token.as_deref())
                         .header("Accept", "text/event-stream");
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    retry_req = eval.apply_request_headers(retry_req, attempt);
+                }
                 opened = call.send(STREAM_DECODER_LABEL, retry_req).await;
             }
 
             match opened {
                 Err(stream_err) => {
+                    if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                        eval.record_request_attempt(
+                            attempt,
+                            None,
+                            None,
+                            None,
+                            &[],
+                            "",
+                            super::tensvode_strict::MonotonicClockRecord::default(),
+                            "protocol_error",
+                            Some("stream_connect_error"),
+                            Some(&stream_err.to_string()),
+                        );
+                    }
                     let _ = tx.send(Err(stream_err)).await;
                 }
                 Ok(http_resp) if !http_resp.status().is_success() => {
@@ -1433,10 +1762,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                         },
                         other => other,
                     };
+                    if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                        eval.record_request_attempt(
+                            attempt,
+                            None,
+                            None,
+                            None,
+                            &[],
+                            "",
+                            super::tensvode_strict::MonotonicClockRecord::default(),
+                            "protocol_error",
+                            Some("stream_http_error"),
+                            Some(&mapped_err.to_string()),
+                        );
+                    }
                     let _ = tx.send(Err(mapped_err)).await;
                 }
                 Ok(http_resp) => {
-                    forward_stream_until_closed(sse_bytes_to_chunks(http_resp, count_tokens), &tx).await;
+                    let eval_ctx = eval_session.zip(eval_attempt);
+                    forward_stream_until_closed(sse_bytes_to_chunks_with_eval(http_resp, count_tokens, eval_ctx), &tx)
+                        .await;
                 }
             }
         });

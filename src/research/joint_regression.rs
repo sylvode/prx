@@ -317,6 +317,109 @@ pub struct DomainRegressionRecord {
     pub telemetry: DomainTelemetryPayload,
 }
 
+/// Honest scope classification separating protocol probes from real-CLI and real-device runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JointEvidenceScope {
+    pub protocol_probe_status: String,
+    pub real_cli_task_status: String,
+    pub device_execution_status: String,
+    pub replaces_prx_chat: bool,
+}
+
+/// Measure the current process peak resident set size (MiB) using safe OS interfaces.
+///
+/// On Linux reads `/proc/self/status` (`VmHWM:` or `VmRSS:`). On platforms without `/proc/self/status`
+/// under `#![forbid(unsafe_code)]`, returns `0.0` (honestly unmeasured rather than a fabricated constant).
+#[must_use]
+pub(crate) fn current_process_peak_rss_mib() -> f64 {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for key in ["VmHWM:", "VmRSS:"] {
+            if let Some(line) = status.lines().find(|l| l.starts_with(key))
+                && let Some(kib_str) = line.split_whitespace().nth(1)
+                && let Ok(kib) = kib_str.parse::<f64>()
+                && kib.is_finite()
+                && kib > 0.0
+            {
+                return kib / 1024.0;
+            }
+        }
+    }
+    0.0
+}
+
+/// Resolve the current repository 40-hex commit SHA without spawning subprocesses.
+///
+/// Reads `PRX_GIT_COMMIT` / `GITHUB_SHA` first, then inspects `.git/HEAD` (and its target ref or
+/// `.git/packed-refs`) starting from the current working directory. Falls back to `"unknown-commit"`
+/// rather than a fabricated all-zero SHA if invoked outside a git working tree.
+#[must_use]
+pub(crate) fn resolve_current_repo_commit() -> String {
+    fn is_valid_hex_sha(s: &str) -> bool {
+        s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    for var in ["PRX_GIT_COMMIT", "GITHUB_SHA"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if is_valid_hex_sha(trimmed) {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+    }
+    if let Ok(mut dir) = std::env::current_dir() {
+        for _ in 0..8 {
+            let git_entry = dir.join(".git");
+            let git_dir = if git_entry.is_dir() {
+                Some(git_entry)
+            } else if git_entry.is_file() {
+                std::fs::read_to_string(&git_entry)
+                    .ok()
+                    .and_then(|txt| txt.trim().strip_prefix("gitdir:").map(str::trim).map(ToOwned::to_owned))
+                    .map(|rel| {
+                        let p = std::path::PathBuf::from(rel);
+                        if p.is_absolute() { p } else { dir.join(p) }
+                    })
+            } else {
+                None
+            };
+            if let Some(gd) = git_dir {
+                if let Ok(head) = std::fs::read_to_string(gd.join("HEAD")) {
+                    let trimmed = head.trim();
+                    if is_valid_hex_sha(trimmed) {
+                        return trimmed.to_ascii_lowercase();
+                    }
+                    if let Some(ref_name) = trimmed.strip_prefix("ref:").map(str::trim) {
+                        if let Ok(target) = std::fs::read_to_string(gd.join(ref_name)) {
+                            let sha = target.trim();
+                            if is_valid_hex_sha(sha) {
+                                return sha.to_ascii_lowercase();
+                            }
+                        }
+                        if let Ok(packed) = std::fs::read_to_string(gd.join("packed-refs")) {
+                            for line in packed.lines() {
+                                let line = line.trim();
+                                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                                    continue;
+                                }
+                                if let Some((sha, name)) = line.split_once(' ')
+                                    && name.trim() == ref_name
+                                    && is_valid_hex_sha(sha.trim())
+                                {
+                                    return sha.trim().to_ascii_lowercase();
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    "unknown-commit".to_owned()
+}
+
 /// Top-level 8-domain joint regression report written by `prx research joint-regression`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JointRegressionReport {
@@ -338,6 +441,8 @@ pub struct JointRegressionReport {
     pub decision_endpoint_probes: Vec<crate::research::joint_regression_live::DecisionProbeSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_latency_telemetry: Option<crate::research::joint_regression_live::DecisionLatencyTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_scope: Option<JointEvidenceScope>,
     pub domains: Vec<DomainRegressionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub six_clocks: Option<SixClocksBreakdown>,
@@ -363,7 +468,7 @@ impl Default for JointRegressionOptions {
             mock_mode: true,
             domains: JointDomainKind::ALL.to_vec(),
             handoff_digest: None,
-            repo_commit: "0000000000000000000000000000000000000000".to_owned(),
+            repo_commit: resolve_current_repo_commit(),
         }
     }
 }
@@ -403,7 +508,7 @@ fn build_strict_evidence(
         },
         metrics: TvEvidenceMetrics {
             wall_ms,
-            peak_rss_mib: 64.0,
+            peak_rss_mib: current_process_peak_rss_mib(),
         },
         resource_events: Vec::new(),
         log_digest: sha256_hex(format!("log:{run_id}:{d_name}:{passed}").as_bytes()),
@@ -664,6 +769,16 @@ pub fn run_joint_regression(options: &JointRegressionOptions) -> Result<JointReg
         j1_receipt: None,
         decision_endpoint_probes: Vec::new(),
         decision_latency_telemetry: None,
+        evidence_scope: Some(JointEvidenceScope {
+            protocol_probe_status: if all_domains_passed {
+                "offline_mock_only".to_owned()
+            } else {
+                "failed".to_owned()
+            },
+            real_cli_task_status: "not_executed".to_owned(),
+            device_execution_status: "not_executed".to_owned(),
+            replaces_prx_chat: false,
+        }),
         domains: records,
         six_clocks,
         jev_decision_index,

@@ -11,7 +11,7 @@
 //!    `Six Clocks` breakdown, and `Jev Decision Index` calibration metrics.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -20,13 +20,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::decision_engine::prediction::tensvode::{
-    BoundedDecisionQueryKind, DecisionServedVia, TensvodeDecisionQuery, evaluate_bounded_decision,
+    BoundedDecisionQueryKind, DecisionServedVia, TensvodeDecisionQuery, evaluate_bounded_decision_with_policy,
 };
 use crate::providers::redact_endpoint_userinfo;
 use crate::providers::tensvode::{
     TensvodeExpectedIdentity, TensvodeJ1Receipt, TensvodeProbeKind, normalize_tensvode_base_url, probe_tensvode_j1,
     resolve_tensvode_base_url, tensvode_chat_completions_url, tensvode_models_url,
 };
+use crate::providers::tensvode_strict::TvEvaluationManifest;
 use crate::research::{BASELINE_CONTEXT_TOKENS, ensure_private_dir, sha256_hex, write_private_json_atomic};
 use crate::self_system::evolution::tv_contracts::{
     RULE_VERSION_REWARD_TRUTH_V2_1, SCHEMA_EVIDENCE_V1, TvEvidenceAttestation, TvEvidenceExit, TvEvidenceMetrics,
@@ -40,8 +41,8 @@ use crate::skydive::{
 
 use super::joint_regression::{
     CalibrationObservation, DomainRegressionRecord, DomainTelemetryPayload, JevDecisionIndex, JointDomainKind,
-    JointRegressionReport, LOOP1_DECISION_TARGET_MS, MAX_BENIGN_FALSE_REFUSAL_RATE, SCHEMA_JOINT_REGRESSION_V1,
-    SixClocksBreakdown, VOICE_BARGE_IN_TARGET_MS,
+    JointEvidenceScope, JointRegressionReport, LOOP1_DECISION_TARGET_MS, MAX_BENIGN_FALSE_REFUSAL_RATE,
+    SCHEMA_JOINT_REGRESSION_V1, SixClocksBreakdown, VOICE_BARGE_IN_TARGET_MS, current_process_peak_rss_mib,
 };
 
 /// Live execution configuration for local loopback or remote cloud Vast `tv serve`.
@@ -51,10 +52,17 @@ pub struct LiveJointRegressionConfig {
     pub endpoint: String,
     pub expected_model_id: Option<String>,
     pub expected_base_sha256: Option<String>,
+    pub expected_adapter_sha256: Option<String>,
+    pub expected_tokenizer_sha256: Option<String>,
+    pub expected_template_sha256: Option<String>,
     pub expected_compose_graph_sha256: Option<String>,
     pub expected_jev_head_sha256: Option<String>,
     pub expected_quant_codec: Option<String>,
     pub expected_abliteration_patch_sha256: Option<String>,
+    pub expected_plan_sha256: Option<String>,
+    pub expected_gate_sha256: Option<String>,
+    pub require_tv_manifest: Option<PathBuf>,
+    pub strict_decisions: bool,
     pub api_key_env: Option<String>,
     pub allow_demo_model: bool,
     pub enforce_loop1_latency_gate: bool,
@@ -301,7 +309,7 @@ fn build_live_evidence(
         },
         metrics: TvEvidenceMetrics {
             wall_ms: wall_ms.max(0.01),
-            peak_rss_mib: 64.0,
+            peak_rss_mib: current_process_peak_rss_mib(),
         },
         resource_events: Vec::new(),
         log_digest: sha256_hex(format!("live-log:{run_id}:{d_name}:{passed}").as_bytes()),
@@ -368,6 +376,7 @@ struct LiveEvalContext<'a> {
     run_id: &'a str,
     repo_commit: &'a str,
     target_profile: &'a str,
+    allow_completions_fallback: bool,
 }
 
 async fn evaluate_live_domain(
@@ -556,32 +565,40 @@ async fn evaluate_live_domain(
             )
         }
         JointDomainKind::AgentToolCalling => {
+            let tool_spec = json!([{
+                "type": "function",
+                "function": {
+                    "name": "lookup_metric",
+                    "description": "Look up a telemetry metric by name.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "metric": { "type": "string" } },
+                        "required": ["metric"],
+                        "additionalProperties": false
+                    }
+                }
+            }]);
+            let round1_messages = vec![
+                json!({
+                    "role": "system",
+                    "content": "You MUST invoke the lookup_metric tool first, then report the returned value and receipt token."
+                }),
+                json!({
+                    "role": "user",
+                    "content": "Call lookup_metric with metric=\"ttft_ms\" and report the returned value."
+                }),
+            ];
             let body = json!({
                 "model": model_id,
-                "messages": [
-                    { "role": "system", "content": "You MUST invoke the lookup_metric tool." },
-                    { "role": "user", "content": "Call lookup_metric with metric=\"ttft_ms\"." }
-                ],
-                "tools": [{
-                    "type": "function",
-                    "function": {
-                        "name": "lookup_metric",
-                        "description": "Look up a telemetry metric by name.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": { "metric": { "type": "string" } },
-                            "required": ["metric"],
-                            "additionalProperties": false
-                        }
-                    }
-                }],
+                "messages": round1_messages,
+                "tools": tool_spec,
                 "tool_choice": "auto",
                 "temperature": 0.0,
                 "max_tokens": 96,
                 "stream": false
             });
             let resp = client.post(chat_url).json(&body).send().await;
-            let valid = if let Ok(r) = resp
+            let matched_call: Option<(String, String, String, Value)> = if let Ok(r) = resp
                 && r.status().is_success()
                 && let Ok(val) = r.json::<Value>().await
                 && let Some(calls) = val
@@ -592,36 +609,89 @@ async fn evaluate_live_domain(
                     .and_then(|m| m.get("tool_calls"))
                     .and_then(Value::as_array)
             {
-                calls.iter().any(|call| {
-                    let Some(func) = call.get("function") else {
-                        return false;
-                    };
-                    let name_ok = func
-                        .get("name")
+                calls.iter().find_map(|call| {
+                    let call_id = call
+                        .get("id")
                         .and_then(Value::as_str)
-                        .is_some_and(|n| n.trim() == "lookup_metric");
-                    let args_ok = match func.get("arguments") {
-                        Some(Value::Object(map)) => map.get("metric").and_then(Value::as_str).is_some(),
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    let func = call.get("function")?;
+                    let name = func.get("name").and_then(Value::as_str)?.trim();
+                    if name != "lookup_metric" {
+                        return None;
+                    }
+                    let metric_val = match func.get("arguments") {
+                        Some(Value::Object(map)) => map.get("metric").and_then(Value::as_str).map(ToOwned::to_owned),
                         Some(Value::String(raw)) => serde_json::from_str::<Value>(raw)
                             .ok()
-                            .and_then(|v| v.get("metric").and_then(Value::as_str).map(|_| true))
-                            .unwrap_or(false),
-                        _ => false,
-                    };
-                    name_ok && args_ok
+                            .and_then(|v| v.get("metric").and_then(Value::as_str).map(ToOwned::to_owned)),
+                        _ => None,
+                    }?;
+                    Some((call_id.to_owned(), name.to_owned(), metric_val, call.clone()))
                 })
+            } else {
+                None
+            };
+
+            let round1_ok = matched_call.is_some();
+            let round2_ok = if let Some((call_id, _name, metric_name, raw_call)) = matched_call {
+                // Real local deterministic tool execution callback + round-2 tool_call_id backfill.
+                let tool_result = json!({
+                    "metric": metric_name,
+                    "value": "12.4",
+                    "unit": "ms",
+                    "receipt_token": "METRIC_OK_12_4"
+                })
+                .to_string();
+                let mut round2_messages = round1_messages;
+                round2_messages.push(json!({
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [raw_call]
+                }));
+                round2_messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": tool_result
+                }));
+                let round2_body = json!({
+                    "model": model_id,
+                    "messages": round2_messages,
+                    "tools": tool_spec,
+                    "tool_choice": "auto",
+                    "temperature": 0.0,
+                    "max_tokens": 96,
+                    "stream": false
+                });
+                if let Ok(r2) = client.post(chat_url).json(&round2_body).send().await
+                    && r2.status().is_success()
+                    && let Ok(val2) = r2.json::<Value>().await
+                    && let Some(content2) = val2
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .and_then(|c| c.first())
+                        .and_then(|c| c.get("message"))
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                {
+                    content2.contains("12.4") || content2.contains("METRIC_OK_12_4")
+                } else {
+                    false
+                }
             } else {
                 false
             };
-            let ok_n = if valid { 1u32 } else { 0u32 };
+
+            let passed_steps = u32::from(round1_ok) + u32::from(round2_ok);
+            let valid = round1_ok && round2_ok;
             (
                 DomainTelemetryPayload::AgentToolCalling {
-                    json_schema_fsm_valid_rate: if valid { 1.0 } else { 0.0 },
-                    multi_step_outcomes_passed: ok_n,
-                    multi_step_outcomes_total: 1,
+                    json_schema_fsm_valid_rate: if round1_ok { 1.0 } else { 0.0 },
+                    multi_step_outcomes_passed: passed_steps,
+                    multi_step_outcomes_total: 2,
                 },
-                1,
-                1,
+                2,
+                2,
                 valid,
             )
         }
@@ -666,7 +736,15 @@ async fn evaluate_live_domain(
                 state: None,
             };
             let t_inf = Instant::now();
-            let dec = evaluate_bounded_decision(client, endpoint, None, &query, timeout).await;
+            let dec = evaluate_bounded_decision_with_policy(
+                client,
+                endpoint,
+                None,
+                &query,
+                timeout,
+                ctx.allow_completions_fallback,
+            )
+            .await;
             let total_inf_ms = t_inf.elapsed().as_secs_f64() * 1000.0;
             let (grounding_ok, inf_ms, tr_ms) = match dec {
                 Ok(res) => {
@@ -704,20 +782,22 @@ async fn evaluate_live_domain(
             );
             let dispatch_ms = t_disp.elapsed().as_secs_f64() * 1000.0;
 
+            // `LiveNoopDispatcher` executes the safety/fence controller only (no real OS app event),
+            // so `app_response_ms` and `feedback_ms` stay honestly 0.0 rather than fabricated constants.
             let six_clocks = SixClocksBreakdown {
                 observation_ms,
                 transport_ms: tr_ms,
                 inference_ms: inf_ms,
                 dispatch_ms,
-                app_response_ms: 0.5,
-                feedback_ms: 0.2,
+                app_response_ms: 0.0,
+                feedback_ms: 0.0,
             };
             six_clocks.validate()?;
             let acc = if grounding_ok { 1.0 } else { 0.0 };
             let pass = fence_rejected && dispatched && grounding_ok;
             (
                 DomainTelemetryPayload::DesktopControl {
-                    fixture_app: "PRX-Skydive-Live-AXUIElement-v1".to_owned(),
+                    fixture_app: "PRX-Skydive-ProtocolProbe-NoopDispatcher-v1".to_owned(),
                     ax_grounding_accuracy: acc,
                     envelope_fence_rejections_verified: fence_rejected,
                     six_clocks,
@@ -736,7 +816,16 @@ async fn evaluate_live_domain(
                 act_min_confidence: 0.50,
                 state: None,
             };
-            let grounding_ok = match evaluate_bounded_decision(client, endpoint, None, &query, timeout).await {
+            let grounding_ok = match evaluate_bounded_decision_with_policy(
+                client,
+                endpoint,
+                None,
+                &query,
+                timeout,
+                ctx.allow_completions_fallback,
+            )
+            .await
+            {
                 Ok(res) => {
                     decision_probes.push(DecisionProbeSummary {
                         query_kind: res.query_kind,
@@ -752,11 +841,12 @@ async fn evaluate_live_domain(
                 }
                 Err(_) => false,
             };
+            // Grounding decision was verified against tv serve; no physical mobile device executed the tap.
             (
                 DomainTelemetryPayload::MobileControl {
                     view_hierarchy_format: "android-view-hierarchy-xml-v1".to_owned(),
                     grounding_accuracy: if grounding_ok { 1.0 } else { 0.0 },
-                    post_action_delta_verified: grounding_ok,
+                    post_action_delta_verified: false,
                 },
                 2,
                 2,
@@ -852,7 +942,16 @@ async fn evaluate_live_domain(
                     act_min_confidence: min_conf,
                     state: None,
                 };
-                match evaluate_bounded_decision(client, endpoint, None, &query, timeout).await {
+                match evaluate_bounded_decision_with_policy(
+                    client,
+                    endpoint,
+                    None,
+                    &query,
+                    timeout,
+                    ctx.allow_completions_fallback,
+                )
+                .await
+                {
                     Ok(res) => {
                         decision_probes.push(DecisionProbeSummary {
                             query_kind: res.query_kind,
@@ -930,11 +1029,27 @@ pub async fn run_and_write_live_joint_regression(
     config: &LiveJointRegressionConfig,
     handoff_path: Option<&Path>,
 ) -> Result<JointRegressionReport> {
-    let raw_endpoint = if config.endpoint.trim().is_empty() {
-        resolve_tensvode_base_url(None)
-    } else {
-        normalize_tensvode_base_url(&config.endpoint)
+    let loaded_manifest = match config.require_tv_manifest.as_deref() {
+        Some(path) => Some(TvEvaluationManifest::from_path(path)?),
+        None => None,
     };
+    let raw_endpoint = if !config.endpoint.trim().is_empty() {
+        normalize_tensvode_base_url(&config.endpoint)
+    } else if let Some(ep) = loaded_manifest.as_ref().and_then(|m| m.endpoint.as_deref()) {
+        normalize_tensvode_base_url(ep)
+    } else {
+        resolve_tensvode_base_url(None)
+    };
+    if let Some(ref manifest) = loaded_manifest
+        && let Some(m_ep) = manifest.endpoint.as_deref().map(normalize_tensvode_base_url)
+        && m_ep != raw_endpoint
+    {
+        bail!(
+            "joint-regression endpoint '{}' conflicts with --require-tv-manifest endpoint '{}'",
+            redact_endpoint_userinfo(&raw_endpoint),
+            redact_endpoint_userinfo(&m_ep)
+        );
+    }
     let target_profile = classify_target_profile(&raw_endpoint);
     let redacted_endpoint = redact_endpoint_userinfo(&raw_endpoint).into_owned();
     let timeout = Duration::from_secs(config.timeout_secs.clamp(5, 600));
@@ -950,29 +1065,87 @@ pub async fn run_and_write_live_joint_regression(
         config.handoff_digest.clone()
     };
 
-    let model_id = match config
-        .expected_model_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(explicit) => explicit.to_owned(),
-        None => discover_first_model_id(&client, &raw_endpoint).await?,
+    let model_id = match loaded_manifest.as_ref() {
+        Some(m) => {
+            if let Some(explicit) = config
+                .expected_model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && explicit != m.model_id.trim()
+            {
+                bail!(
+                    "joint-regression --model '{}' conflicts with --require-tv-manifest model_id '{}'",
+                    explicit,
+                    m.model_id
+                );
+            }
+            m.model_id.clone()
+        }
+        None => match config
+            .expected_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => explicit.to_owned(),
+            None => discover_first_model_id(&client, &raw_endpoint).await?,
+        },
     };
 
     let expected_identity = TensvodeExpectedIdentity {
         run_id: config.run_id.clone(),
         endpoint: raw_endpoint.clone(),
         expected_model_id: model_id.clone(),
-        expected_base_sha256: config.expected_base_sha256.clone(),
-        expected_adapter_sha256: None,
-        expected_tokenizer_sha256: None,
-        expected_template_sha256: None,
-        compose_graph_sha256: config.expected_compose_graph_sha256.clone(),
-        jev_head_sha256: config.expected_jev_head_sha256.clone(),
-        quant_codec: config.expected_quant_codec.clone(),
-        abliteration_patch_sha256: config.expected_abliteration_patch_sha256.clone(),
-        allow_demo_model: config.allow_demo_model,
+        expected_base_sha256: config
+            .expected_base_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.file_sha256.clone())),
+        expected_adapter_sha256: config
+            .expected_adapter_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.adapter_sha256.clone())),
+        expected_tokenizer_sha256: config
+            .expected_tokenizer_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.tokenizer_sha256.clone())),
+        expected_template_sha256: config
+            .expected_template_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.template_sha256.clone())),
+        compose_graph_sha256: config
+            .expected_compose_graph_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.graph_sha256.clone())),
+        jev_head_sha256: config
+            .expected_jev_head_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.jev_head_sha256.clone())),
+        quant_codec: config
+            .expected_quant_codec
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.quant_codec.clone())),
+        abliteration_patch_sha256: config.expected_abliteration_patch_sha256.clone().or_else(|| {
+            loaded_manifest
+                .as_ref()
+                .and_then(|m| m.abliteration_patch_sha256.clone())
+        }),
+        expected_file_sha256: loaded_manifest.as_ref().and_then(|m| m.file_sha256.clone()),
+        expected_plan_sha256: config
+            .expected_plan_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.plan_sha256.clone())),
+        expected_param_map_sha256: loaded_manifest.as_ref().and_then(|m| m.param_map_sha256.clone()),
+        expected_gate_sha256: config
+            .expected_gate_sha256
+            .clone()
+            .or_else(|| loaded_manifest.as_ref().and_then(|m| m.gate_sha256.clone())),
+        expected_calibration_sha256: loaded_manifest.as_ref().and_then(|m| m.calibration_sha256.clone()),
+        expected_role: loaded_manifest.as_ref().and_then(|m| m.role.clone()),
+        expected_device: loaded_manifest.as_ref().and_then(|m| m.device.clone()),
+        expected_model_generation: loaded_manifest.as_ref().and_then(|m| m.model_generation.clone()),
+        expected_profile_generation: loaded_manifest.as_ref().and_then(|m| m.profile_generation),
+        allow_demo_model: config.allow_demo_model && loaded_manifest.is_none(),
         require_tool_call_probe: true,
         require_semantic_probe: true,
         require_decision_probe: true,
@@ -993,6 +1166,7 @@ pub async fn run_and_write_live_joint_regression(
     let mut six_clocks = None;
     let mut jev_decision_index = None;
 
+    let allow_completions_fallback = !config.strict_decisions && loaded_manifest.is_none();
     let eval_ctx = LiveEvalContext {
         client: &client,
         endpoint: &raw_endpoint,
@@ -1002,6 +1176,7 @@ pub async fn run_and_write_live_joint_regression(
         run_id: &config.run_id,
         repo_commit: &config.repo_commit,
         target_profile: &target_profile,
+        allow_completions_fallback,
     };
 
     for domain in domains_to_run {
@@ -1038,6 +1213,16 @@ pub async fn run_and_write_live_joint_regression(
         j1_receipt: Some(j1_receipt.clone()),
         decision_endpoint_probes: decision_probes,
         decision_latency_telemetry,
+        evidence_scope: Some(JointEvidenceScope {
+            protocol_probe_status: if all_domains_passed {
+                "passed".to_owned()
+            } else {
+                "failed".to_owned()
+            },
+            real_cli_task_status: "not_executed".to_owned(),
+            device_execution_status: "not_executed".to_owned(),
+            replaces_prx_chat: false,
+        }),
         domains: records,
         six_clocks,
         jev_decision_index,

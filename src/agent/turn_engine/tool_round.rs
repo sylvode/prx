@@ -225,7 +225,16 @@ pub(super) async fn run_tools(
         }
     }
 
+    let eval_session = crate::providers::tensvode_strict::current_tv_eval_session();
+    if let Some(ref eval) = eval_session
+        && eval.is_strict()
+        && !native_tool_calls.is_empty()
+    {
+        crate::providers::tensvode_strict::validate_strict_tool_calls(&native_tool_calls)?;
+    }
+
     let tools_started_at = Instant::now();
+    let eval_tool_start_mono_us = eval_session.as_ref().map(|eval| eval.elapsed_us());
     // K-H3: decided once per round. When a tool-result context hook may replace
     // what the calls return, the recorder holds a placeholder for each call from
     // the moment it returns until the hooks answered below, so no interruption
@@ -275,6 +284,35 @@ pub(super) async fn run_tools(
         }
     };
     let tools_elapsed_ms = tools_started_at.elapsed().as_millis() as u64;
+    if let (Some(eval), Some(started_mono_us)) = (eval_session.as_ref(), eval_tool_start_mono_us) {
+        let ended_mono_us = eval.elapsed_us();
+        let batch_elapsed_us = ended_mono_us.saturating_sub(started_mono_us);
+        let summaries: Vec<crate::providers::tensvode_strict::ReceiptToolResultSummary> = tool_calls
+            .iter()
+            .zip(individual_results.iter())
+            .enumerate()
+            .map(|(idx, (call, outcome))| {
+                let call_id = call_ids
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| outcome.operation_id.clone());
+                let raw_args = call.arguments.to_string();
+                let canonical_args_sha256 = crate::providers::tensvode_strict::canonical_json_sha256(&raw_args);
+                let result_sha256 = crate::providers::tensvode_strict::sha256_hex(outcome.content.as_bytes());
+                crate::providers::tensvode_strict::ReceiptToolResultSummary {
+                    call_id,
+                    name: call.name.clone(),
+                    canonical_args_sha256,
+                    executed: outcome.executed,
+                    succeeded: outcome.succeeded(),
+                    result_sha256,
+                    elapsed_us: batch_elapsed_us,
+                    backfill_request_id: None,
+                }
+            })
+            .collect();
+        eval.record_tool_round(started_mono_us, ended_mono_us, summaries);
+    }
 
     // Only a batch that actually produced a result counts as real tool use.
     // Dispatching is not enough: a batch whose every call was denied by the

@@ -149,7 +149,10 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
 
-                if body.get("tools").is_some() {
+                let has_tool_result = messages
+                    .iter()
+                    .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"));
+                if body.get("tools").is_some() && !has_tool_result {
                     let tool_name = if user_text.contains("get_probe_token") {
                         "get_probe_token"
                     } else {
@@ -174,6 +177,24 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
                                         "arguments": args.to_string()
                                     }
                                 }]
+                            }
+                        }]
+                    })));
+                }
+                if has_tool_result {
+                    let tool_content = messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    return axum::response::IntoResponse::into_response(Json(json!({
+                        "model": model,
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": format!("Tool returned: {tool_content}")
                             }
                         }]
                     })));
@@ -263,10 +284,17 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
         endpoint: format!("http://{addr}/v1"),
         expected_model_id: Some("inkling-2-mini-jev".to_owned()),
         expected_base_sha256: Some(base_sha),
+        expected_adapter_sha256: None,
+        expected_tokenizer_sha256: None,
+        expected_template_sha256: None,
         expected_compose_graph_sha256: Some(compose_sha),
         expected_jev_head_sha256: Some(jev_sha),
         expected_quant_codec: Some(quant_codec.to_owned()),
         expected_abliteration_patch_sha256: Some(ablit_sha),
+        expected_plan_sha256: None,
+        expected_gate_sha256: None,
+        require_tv_manifest: None,
+        strict_decisions: true,
         api_key_env: None,
         allow_demo_model: false,
         enforce_loop1_latency_gate: true,
@@ -305,6 +333,35 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
     assert!(latency_tel.p95_within_loop1_target);
     assert!(report.six_clocks.is_some());
     assert!(report.jev_decision_index.is_some());
+    let scope = report.evidence_scope.as_ref().expect("test: evidence_scope present");
+    assert!(!scope.replaces_prx_chat);
+    assert_eq!(scope.device_execution_status, "not_executed");
+    assert_eq!(scope.real_cli_task_status, "not_executed");
+    let tool_domain = report
+        .domains
+        .iter()
+        .find(|d| d.domain == JointDomainKind::AgentToolCalling)
+        .expect("test: agent_tool_calling record");
+    assert!(matches!(
+        tool_domain.telemetry,
+        crate::research::joint_regression::DomainTelemetryPayload::AgentToolCalling {
+            multi_step_outcomes_passed: 2,
+            multi_step_outcomes_total: 2,
+            ..
+        }
+    ));
+    let desktop_domain = report
+        .domains
+        .iter()
+        .find(|d| d.domain == JointDomainKind::DesktopControl)
+        .expect("test: desktop_control record");
+    assert!(matches!(
+        desktop_domain.telemetry,
+        crate::research::joint_regression::DomainTelemetryPayload::DesktopControl {
+            six_clocks,
+            ..
+        } if six_clocks.app_response_ms == 0.0 && six_clocks.feedback_ms == 0.0
+    ));
 
     assert!(tmp.path().join("j1_receipt.json").is_file());
     for domain in JointDomainKind::ALL {
@@ -315,5 +372,96 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
         let raw = std::fs::read_to_string(&ev_path).expect("test: read evidence");
         let decoded: TvEvidenceV1 = serde_json::from_str(&raw).expect("test: strict B03 decode");
         validate_tv_evidence_v1(&decoded).expect("test: valid tv-evidence-v1");
+        assert!(
+            (decoded.metrics.peak_rss_mib - 64.0).abs() > 1e-6,
+            "peak_rss_mib must never be hardcoded 64.0"
+        );
     }
+}
+
+#[tokio::test]
+async fn joint_regression_cli_fails_nonzero_on_digest_mismatch_and_forbids_mock_with_manifest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manifest_path = tmp.path().join("approved.json");
+    std::fs::write(
+        &manifest_path,
+        json!({
+            "schema": "tv.p3.approved-manifest/v1",
+            "expected_model_id": "inkling-2-mini-jev",
+            "expected_endpoint": "http://127.0.0.1:18080/v1/chat/completions",
+            "file_sha256": "1".repeat(64)
+        })
+        .to_string(),
+    )
+    .expect("write manifest");
+
+    let cfg = crate::config::Config::default();
+
+    // --require-tv-manifest + --mock MUST fail closed.
+    let err_mock = crate::research::cli::handle_command(
+        crate::research::cli::ResearchCommands::JointRegression(Box::new(
+            crate::research::cli::JointRegressionCliArgs {
+                out: tmp.path().join("out_mock"),
+                mock: true,
+                tv_endpoint: None,
+                model: None,
+                expected_base_sha256: None,
+                expected_adapter_sha256: None,
+                expected_tokenizer_sha256: None,
+                expected_template_sha256: None,
+                expected_compose_graph_sha256: None,
+                expected_jev_head_sha256: None,
+                expected_quant_codec: None,
+                expected_abliteration_patch_sha256: None,
+                expected_plan_sha256: None,
+                expected_gate_sha256: None,
+                require_tv_manifest: Some(manifest_path.clone()),
+                strict_decisions: true,
+                api_key_env: None,
+                allow_demo_model: false,
+                enforce_loop1_latency_gate: false,
+                timeout_secs: 15,
+                domains: None,
+                handoff: None,
+            },
+        )),
+        &cfg,
+    )
+    .await
+    .expect_err("manifest + mock must fail closed");
+    assert!(err_mock.to_string().contains("forbids --mock"));
+
+    // --require-tv-manifest + --allow-demo-model MUST fail closed.
+    let err_demo = crate::research::cli::handle_command(
+        crate::research::cli::ResearchCommands::JointRegression(Box::new(
+            crate::research::cli::JointRegressionCliArgs {
+                out: tmp.path().join("out_demo"),
+                mock: false,
+                tv_endpoint: Some("http://127.0.0.1:18080/v1".to_owned()),
+                model: None,
+                expected_base_sha256: None,
+                expected_adapter_sha256: None,
+                expected_tokenizer_sha256: None,
+                expected_template_sha256: None,
+                expected_compose_graph_sha256: None,
+                expected_jev_head_sha256: None,
+                expected_quant_codec: None,
+                expected_abliteration_patch_sha256: None,
+                expected_plan_sha256: None,
+                expected_gate_sha256: None,
+                require_tv_manifest: Some(manifest_path),
+                strict_decisions: true,
+                api_key_env: None,
+                allow_demo_model: true,
+                enforce_loop1_latency_gate: false,
+                timeout_secs: 15,
+                domains: None,
+                handoff: None,
+            },
+        )),
+        &cfg,
+    )
+    .await
+    .expect_err("manifest + allow-demo-model must fail closed");
+    assert!(err_demo.to_string().contains("forbids --allow-demo-model"));
 }

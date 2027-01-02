@@ -133,6 +133,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
             "ReplyTaskUpdateParams",
             "ReplyTaskProposeParams",
             "ReplyAttachmentParams",
+            "ReplyReactParams",
             "ReplyTypingParams",
             "ToolEventParams",
             "ApprovalRequestParams",
@@ -171,7 +172,12 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
     // The provider-wait and refused-attachment frames go only to a host that listed them.
     host.send(&json!({"jsonrpc":"2.0","id":1,"method":"bridge.hello","params":{
         "protocol_version":"1","agent_account_id":"agent-a","authorization":"supervised",
-        "capabilities":["bridge","turn_status_provider_waiting_v1","bridge_attachment_refused_v1"]
+        "capabilities":[
+            "bridge",
+            "turn_status_provider_waiting_v1",
+            "bridge_attachment_refused_v1",
+            "bridge_reaction_v1"
+        ]
     }}))
     .await;
     host.recv().await;
@@ -235,6 +241,13 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
                 mime: "text/plain".into(),
                 name: None,
             }),
+            RichReply::React(ReactReply {
+                conversation_id: conv.clone(),
+                turn_id: run.clone(),
+                message_id: Some("msg-1".into()),
+                token: "👍".into(),
+                remove: false,
+            }),
         ] {
             sending.send_rich(&reply).await.unwrap();
         }
@@ -277,6 +290,13 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
         if method == "attachment.fetch" {
             host.send(&json!({"jsonrpc":"2.0","id":frame["id"],"result":{"bytes_b64":"YQ==","mime":"text/plain"}}))
                 .await;
+        } else if method == "reply.react" {
+            host.send(&json!({
+                "jsonrpc":"2.0",
+                "id":frame["id"],
+                "result":{"ok":true,"message_id":"msg-1","token":"👍","removed":false}
+            }))
+            .await;
         } else {
             ack(&mut host, &frame).await;
         }
@@ -302,6 +322,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
                 "reply.task_propose",
                 "reply.task_update",
                 "reply.attachment",
+                "reply.react",
                 "tool.event",
                 "attachment.fetch",
                 "attachment.refused",

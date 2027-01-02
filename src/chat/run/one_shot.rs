@@ -227,7 +227,7 @@ pub async fn run_message(
         Ok(Some(reply)) => reply,
         Ok(None) => {
             if let Some(ref eval) = eval_session {
-                let _ = eval.record_turn_summary(None, "failed", Some(1), Some("the chat turn produced no outcome"));
+                let _ = eval.record_turn_summary(None, "aborted", Some(1), Some("the chat turn produced no outcome"));
             }
             anyhow::bail!("the chat turn produced no outcome");
         }
@@ -237,7 +237,7 @@ pub async fn run_message(
             TurnFailureNote::Refused { reply } => OneShotReply::Refused(reply),
             TurnFailureNote::Failed { .. } => {
                 if let Some(ref eval) = eval_session {
-                    let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&error.to_string()));
+                    let _ = eval.record_turn_summary(None, "aborted", Some(1), Some(&error.to_string()));
                 }
                 return Err(error);
             }
@@ -263,7 +263,7 @@ pub async fn run_message(
         }
         OneShotReply::Refused(reply) => {
             if let Some(ref eval) = eval_session {
-                let _ = eval.record_turn_summary(Some(&reply), "refused", Some(ONE_SHOT_REFUSAL_EXIT_CODE), None);
+                let _ = eval.record_turn_summary(Some(&reply), "aborted", Some(ONE_SHOT_REFUSAL_EXIT_CODE), None);
             }
             Err(OneShotRefused { reply }.into())
         }

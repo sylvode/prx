@@ -503,7 +503,7 @@ pub fn parse_logprobs_fallback_payload(
 
 fn is_demo_or_tier0_model_id(model_id: &str) -> bool {
     let normalized = model_id.trim().to_ascii_lowercase();
-    normalized == "tensvode-tier0" || normalized.starts_with("demo") || normalized.starts_with("mock")
+    normalized.contains("tier0") || normalized.contains("demo") || normalized.contains("mock")
 }
 
 /// Evaluate a bounded System-1 decision query against a Tensvode `/v1/decisions` endpoint,
@@ -1401,27 +1401,29 @@ mod tests {
             .is_err(),
             "strict decode must require provider_request_id"
         );
-        let demo_body = serde_json::to_vec(&json!({
-            "model": "tensvode-tier0",
-            "probs": [0.7, 0.2, 0.1],
-            "confidence": 0.7,
-            "should_abstain": false
-        }))
-        .unwrap();
-        assert!(
-            decode_system_one_response_strict(
-                &req,
-                &codec,
-                &demo_body,
-                ResponseEnvelope {
-                    backend: NAME,
-                    provider_request_id: Some("tv-req-3"),
-                    elapsed_ms: 1,
-                },
-            )
-            .is_err(),
-            "strict decode must reject demo/tier0 model"
-        );
+        for forbidden_model in ["tensvode-tier0", "tier0-demo", "local-mock-v1"] {
+            let demo_body = serde_json::to_vec(&json!({
+                "model": forbidden_model,
+                "probs": [0.7, 0.2, 0.1],
+                "confidence": 0.7,
+                "should_abstain": false
+            }))
+            .unwrap();
+            assert!(
+                decode_system_one_response_strict(
+                    &req,
+                    &codec,
+                    &demo_body,
+                    ResponseEnvelope {
+                        backend: NAME,
+                        provider_request_id: Some("tv-req-3"),
+                        elapsed_ms: 1,
+                    },
+                )
+                .is_err(),
+                "strict decode must reject demo/tier0/mock model `{forbidden_model}`"
+            );
+        }
         let ok = decode_system_one_response_strict(
             &req,
             &codec,

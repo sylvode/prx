@@ -86,7 +86,7 @@ pub async fn run_with_eval(
     .await
     .map(|_| ());
     if let (Err(err), Some(eval)) = (&result, eval_session.as_ref()) {
-        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err.to_string()));
+        let _ = eval.record_turn_summary(None, "aborted", Some(1), Some(&err.to_string()));
     }
     result
 }

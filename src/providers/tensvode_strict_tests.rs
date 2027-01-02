@@ -689,7 +689,18 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
         "round 2 stream must succeed: {r2_chunks:?}"
     );
 
-    // Round 3 (non-streaming chat -> stream=false, non_stream_response_ms present, ttft_ms=None).
+    // Verify `<think>` filtering and non-latching `t_final_visible_ns` on streamed Turn 1 (req 1 tool-only + req 2 answer).
+    eval.note_stream_visible_delta("<think>hidden thoughts</think>");
+    eval.note_stream_visible_delta("first ");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let visible_reply = "\u{10d2}\u{10d0}\u{10db}\u{10d0}\u{10e0}\u{10ef}\u{10dd}\u{10d1}\u{10d0} \u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{1f980}";
+    let raw_reply_with_think = format!("<think>internal chain</think>{visible_reply}");
+    eval.note_terminal_visible_text(&raw_reply_with_think);
+    eval.record_turn_summary(Some(&raw_reply_with_think), "completed", Some(0), None)
+        .expect("flush turn-01 prx.jsonl receipts");
+
+    // Turn 2: Round 3 (non-streaming chat -> stream=false, non_stream_response_ms present, ttft_ms=None).
+    eval.begin_turn(Some("sess-01"), "turn-02");
     let non_stream_resp = scope_tv_eval_session(Some(Arc::clone(&eval)), async {
         provider
             .chat(
@@ -705,15 +716,9 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
     .await
     .expect("non-streaming chat succeeds");
     assert_eq!(non_stream_resp.text.as_deref(), Some("non-stream ok"));
-
-    // Verify `<think>` filtering and non-latching `t_final_visible_ns` on streamed deltas.
-    eval.note_stream_visible_delta("<think>hidden thoughts</think>");
-    eval.note_stream_visible_delta("first ");
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let visible_reply = "\u{10d2}\u{10d0}\u{10db}\u{10d0}\u{10e0}\u{10ef}\u{10dd}\u{10d1}\u{10d0} \u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{1f980}";
-    eval.note_terminal_visible_text(visible_reply);
-    eval.record_turn_summary(Some(visible_reply), "completed", Some(0), None)
-        .expect("flush prx.jsonl receipts");
+    eval.note_terminal_visible_text("non-stream ok");
+    eval.record_turn_summary(Some("non-stream ok"), "completed", Some(0), None)
+        .expect("flush turn-02 prx.jsonl receipt");
     handle.abort();
 
     // Verify outbound correlation headers sent on every physical request.
@@ -825,7 +830,9 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
         assert_eq!(row.retry_count, 0);
         assert_eq!(row.fallback_count, 0);
         assert!(row.t_request_send_ns >= row.t_submit_ns);
-        assert!(row.t_final_visible_ns.is_some_and(|fin| fin >= row.t_submit_ns));
+        if let Some(fin) = row.t_final_visible_ns {
+            assert!(fin >= row.t_submit_ns);
+        }
         assert!(row.process_exit_ns.is_some());
         assert_eq!(row.observed_headers.model_generation, Some(0));
         assert_eq!(row.observed_headers.profile_generation, Some(0));
@@ -848,14 +855,23 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
             row.request_id
         );
     }
-    // Request 1: tool-only streaming -> t_first_visible_text_ns MUST be None, clocks.ttft_ms MUST be None,
+    // Request 1: tool-only streaming -> t_first_visible_text_ns AND t_final_visible_ns MUST both stay None
+    // (CONTRACT-ALIGN.md §4.4 / p3_verifier is_intermediate_tool_round), clocks.ttft_ms MUST be None,
     // and tool call MUST be executed with real result_sha256 and non-self-referencing follow_up_request_id == req_2.
     assert!(tv_lines[0].stream);
     assert_eq!(tv_lines[0].t_first_visible_text_ns, None);
+    assert_eq!(
+        tv_lines[0].t_final_visible_ns, None,
+        "intermediate tool-only round must preserve t_final_visible_ns = None"
+    );
     assert_eq!(lines[0].clocks.ttft_ms, None);
     assert!(tv_lines[0].t_first_tool_delta_ns.is_some());
     assert!(tv_lines[0].t_tool_args_done_ns.is_some());
-    assert!(tv_lines[0].t_tool_exec_done_ns.is_some());
+    assert!(
+        tv_lines[0]
+            .t_tool_exec_done_ns
+            .is_some_and(|done| done >= tv_lines[0].t_submit_ns)
+    );
     assert_eq!(tv_lines[0].tool_calls.len(), 1);
     assert_eq!(tv_lines[0].tool_calls[0].call_id, "call_alpha");
     assert!(tv_lines[0].tool_calls[0].executed);
@@ -869,7 +885,8 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
         Some(tv_lines[0].request_id.as_str())
     );
     // Request 2: visible text streaming -> t_first_visible_text_ns & ttft_ms MUST be Some,
-    // and t_final_visible_ns MUST strictly advance past t_first_visible_text_ns (not latched at TTFT!).
+    // t_final_visible_ns MUST strictly advance past t_first_visible_text_ns (not latched at TTFT!),
+    // and answer_sha256 MUST hash `<think>`-stripped visible text only.
     assert!(tv_lines[1].stream);
     let r2_first = tv_lines[1].t_first_visible_text_ns.expect("r2 ttft");
     let r2_final = tv_lines[1].t_final_visible_ns.expect("r2 final visible");
@@ -877,13 +894,19 @@ async fn live_strict_streaming_tool_backfill_and_prx_jsonl_receipts() {
         r2_final > r2_first,
         "t_final_visible_ns ({r2_final}) must exceed TTFT ({r2_first})"
     );
+    assert_eq!(tv_lines[1].answer_sha256, sha256_hex(visible_reply.as_bytes()));
     assert!(lines[1].clocks.ttft_ms.is_some());
     assert_eq!(lines[1].clocks.non_stream_response_ms, None);
-    // Request 3: non-streaming -> stream=false, non_stream_response_ms Some, ttft_ms None.
+    // Request 3: non-streaming -> stream=false, t_final_visible_ns Some, non_stream_response_ms Some, ttft_ms None.
     assert!(!tv_lines[2].stream);
+    assert!(
+        tv_lines[2]
+            .t_final_visible_ns
+            .is_some_and(|fin| fin >= tv_lines[2].t_submit_ns)
+    );
     assert_eq!(lines[2].clocks.ttft_ms, None);
     assert!(lines[2].clocks.non_stream_response_ms.is_some());
-    assert_eq!(tv_lines[2].answer_sha256, sha256_hex(visible_reply.as_bytes()));
+    assert_eq!(tv_lines[2].answer_sha256, sha256_hex(b"non-stream ok"));
 }
 
 #[tokio::test]
@@ -1379,6 +1402,69 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
                 .is_err(),
             "unwritable --receipt-out path must fail closed"
         );
+        handle.abort();
+    }
+
+    // 10. Non-completed turn summary keeps t_final_visible_ns = None and normalizes terminal_state to 6-value taxonomy,
+    //     while chat_with_tools hashes raw JSON tool schemas into tools_schema_sha256 and tool_count.
+    {
+        let st = StrictTestServerState::healthy();
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        let rp = tmp.path().join("aborted.prx.jsonl");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: Some(rp.clone()),
+                evaluation_case: Some("case-abort".to_owned()),
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build")
+        .expect("active");
+        eval.begin_turn(Some("sess-abort"), "turn-abort");
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        let raw_tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "parameters": { "type": "object" }
+            }
+        })];
+        let _ = scope_tv_eval_session(Some(Arc::clone(&eval)), async {
+            provider
+                .chat_with_tools(&[ChatMessage::user("ping")], &raw_tools, "ink-s23", 0.0)
+                .await
+        })
+        .await
+        .expect("chat_with_tools succeeds");
+        eval.record_turn_summary(None, "failed", Some(1), Some("aborted after response"))
+            .expect("flush aborted turn");
+        let raw = std::fs::read_to_string(&rp).expect("read aborted prx.jsonl");
+        let rows: Vec<PrxEvalReceiptLine> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid receipt"))
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].t_final_visible_ns, None,
+            "non-completed turn must not stamp t_final_visible_ns"
+        );
+        assert_eq!(rows[0].terminal_state, "aborted");
+        assert_eq!(rows[0].exit_code, 1);
+        assert_eq!(rows[0].tool_count, 1);
+        assert_ne!(rows[0].tools_schema_sha256, sha256_hex(b"[]"));
         handle.abort();
     }
 }

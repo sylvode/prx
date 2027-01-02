@@ -313,7 +313,7 @@ pub struct TvTunePrxEventV2 {
     pub detail: String,
     #[serde(default = "default_true")]
     pub is_control_plane_only: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub permit_id: Option<String>,
     #[serde(default)]
     pub is_gpu_execution_receipt: bool,
@@ -359,6 +359,11 @@ impl TvTunePrxEventV2 {
             return Err(TvTuneError::ArtifactCorrupted {
                 detail: "tv.tune.prx_event.v2 control-plane events must never claim is_gpu_execution_receipt=true"
                     .to_owned(),
+            });
+        }
+        if self.execution_mode == TvTuneExecutionMode::ValidatedOnly && self.permit_id.is_some() {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: "validated_only tv.tune.prx_event.v2 event must not carry a live permit_id".to_owned(),
             });
         }
         if let Some(ref pid) = self.permit_id

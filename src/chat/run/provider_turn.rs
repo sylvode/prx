@@ -1074,7 +1074,7 @@
                     if one_shot.is_none()
                         && let Some(ref eval) = eval_session
                     {
-                        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err));
+                        let _ = eval.record_turn_summary(None, "aborted", Some(1), Some(&err));
                     }
                     surface_turn_elapsed_message(
                         &chat_dispatcher,
@@ -1353,7 +1353,7 @@
                     if one_shot.is_none()
                         && let Some(ref eval) = eval_session
                     {
-                        let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err_text));
+                        let _ = eval.record_turn_summary(None, "aborted", Some(1), Some(&err_text));
                     }
                     // Phase E (5a-4): same dual_write_guard reasoning as the timeout branch.
                     if !dual_write_guard.is_active() {

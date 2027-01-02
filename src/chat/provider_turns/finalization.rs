@@ -1736,7 +1736,7 @@ async fn finalize_per_turn_context(
             if let Some(eval) = crate::providers::tensvode_strict::current_tv_eval_session()
                 && !eval.is_buffered_stdout_mode()
             {
-                let _ = eval.record_turn_summary(None, "failed", Some(1), Some(&err));
+                let _ = eval.record_turn_summary(None, "aborted", Some(1), Some(&err));
             }
             surface_turn_elapsed_message(
                 chat_dispatcher,

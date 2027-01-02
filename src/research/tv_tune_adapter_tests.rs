@@ -1203,12 +1203,25 @@ fn tv_tune_v2_event_schema_and_legacy_v1_parser() {
     assert!(parse_tv_tune_event_versioned(&forged_gpu.to_string()).is_err());
 
     // Control-plane event claiming is_control_plane_only=false MUST fail closed.
-    let mut forged_cp = v2_live;
+    let mut forged_cp = v2_live.clone();
     forged_cp
         .as_object_mut()
         .expect("obj")
         .insert("is_control_plane_only".to_owned(), json!(false));
     assert!(parse_tv_tune_event_versioned(&forged_cp.to_string()).is_err());
+
+    // validated_only event carrying a live permit_id MUST fail closed (matching TV prx_contract.rs).
+    let mut validated_with_permit = v2_live;
+    validated_with_permit
+        .as_object_mut()
+        .expect("obj")
+        .insert("execution_mode".to_owned(), json!("validated_only"));
+    assert!(parse_tv_tune_event_versioned(&validated_with_permit.to_string()).is_err());
+
+    // Serialized validated_only v2 event MUST include explicit `"permit_id": null` (CONTRACT-ALIGN.md §5.1).
+    let serialized_v2 = serde_json::to_value(parsed_tv_ckpt.events.first().expect("parsed validated_only v2 event"))
+        .expect("serialize v2 event");
+    assert_eq!(serialized_v2.get("permit_id"), Some(&serde_json::Value::Null));
 
     // Unknown schema MUST fail closed.
     let unknown_schema = json!({"schema": "tv.tune.event.v99"});

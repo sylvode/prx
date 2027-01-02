@@ -962,6 +962,22 @@ impl StrictTvEvalSession {
         st.retry_count = st.retry_count.saturating_add(1);
     }
 
+    /// Run strict pre-call handshake against Tensvode and mint a correlated request attempt
+    /// for callers that pass raw OpenAI JSON tool definitions (`chat_with_tools`).
+    pub async fn prepare_request_attempt_raw_tools(
+        &self,
+        client: &reqwest::Client,
+        target_chat_url: &str,
+        requested_model: &str,
+        messages: &[ChatMessage],
+        raw_tools: &[serde_json::Value],
+        stream: bool,
+    ) -> Result<ActiveAttemptContext> {
+        let digest = (!raw_tools.is_empty()).then(|| (hash_raw_tool_values(raw_tools), raw_tools.len()));
+        self.prepare_request_attempt_inner(client, target_chat_url, requested_model, messages, digest, stream)
+            .await
+    }
+
     /// Run strict pre-call handshake against Tensvode and mint a correlated request attempt.
     ///
     /// Fails closed before any inference HTTP call or tool execution if live server identity
@@ -975,13 +991,30 @@ impl StrictTvEvalSession {
         tools: Option<&[ToolSpec]>,
         stream: bool,
     ) -> Result<ActiveAttemptContext> {
+        let digest = match tools {
+            Some(list) if !list.is_empty() => Some((hash_tool_specs(list), list.len())),
+            _ => None,
+        };
+        self.prepare_request_attempt_inner(client, target_chat_url, requested_model, messages, digest, stream)
+            .await
+    }
+
+    async fn prepare_request_attempt_inner(
+        &self,
+        client: &reqwest::Client,
+        target_chat_url: &str,
+        requested_model: &str,
+        messages: &[ChatMessage],
+        tools_digest: Option<(String, usize)>,
+        stream: bool,
+    ) -> Result<ActiveAttemptContext> {
         let seq = self.attempt_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let attempt_id = format!("attempt-{seq}");
         let request_id = uuid::Uuid::new_v4().to_string();
 
         let messages_sha256 = hash_chat_messages(messages);
-        let (tools_schema_sha256, tool_count) = match tools {
-            Some(list) if !list.is_empty() => (Some(hash_tool_specs(list)), list.len()),
+        let (tools_schema_sha256, tool_count) = match tools_digest {
+            Some((sha, count)) if count > 0 => (Some(sha), count),
             _ => (None, 0),
         };
         let normalized_endpoint = redact_endpoint_userinfo(target_chat_url).into_owned();
@@ -1600,12 +1633,13 @@ impl StrictTvEvalSession {
             })
             .collect();
 
+        let normalized_terminal = normalize_receipt_terminal_state(terminal_state);
         let visible_chars = visible_text.chars().count();
         let ans_sha = sha256_hex(visible_text.as_bytes());
         let us_to_ns = |v: Option<u64>| v.map(|u| u.saturating_mul(1_000));
         let t_submit_ns = submit_mono_us.saturating_mul(1_000);
         let t_request_send_ns = attempt.request_send_mono_us.saturating_mul(1_000).max(t_submit_ns);
-        let t_final_visible_ns = if visible_chars > 0 && terminal_state == "completed" {
+        let t_final_visible_ns = if visible_chars > 0 && normalized_terminal == "completed" {
             Some(
                 clocks
                     .response_end_mono_us
@@ -1616,7 +1650,7 @@ impl StrictTvEvalSession {
         } else {
             None
         };
-        let exit_code = if terminal_state == "completed" { 0 } else { 1 };
+        let exit_code = i32::from(normalized_terminal != "completed");
         let tools_schema_sha256 = attempt.tools_schema_sha256.clone().unwrap_or_else(|| sha256_hex(b"[]"));
 
         let line = PrxEvalReceiptLine {
@@ -1662,13 +1696,13 @@ impl StrictTvEvalSession {
             fallback_count,
             observed_identity: attempt.observed_identity.clone(),
             clocks,
-            terminal_state: terminal_state.to_owned(),
+            terminal_state: normalized_terminal.to_owned(),
             exit_code,
             error_class: error_class.map(ToOwned::to_owned),
             error_detail: error_detail.map(ToOwned::to_owned),
         };
 
-        if terminal_state == "completed" {
+        if normalized_terminal == "completed" {
             let mut st = self.state.lock();
             if !st.flushed_request_ids.contains(&line.request_id) {
                 if let Some(existing) = st
@@ -1744,7 +1778,8 @@ impl StrictTvEvalSession {
     ) -> Result<()> {
         let now_us = self.elapsed_us();
         let now_ns = self.elapsed_ns();
-        let resolved_exit_code = exit_code.map_or(if terminal_state == "completed" { 0 } else { 1 }, i32::from);
+        let normalized_terminal = normalize_receipt_terminal_state(terminal_state);
+        let resolved_exit_code = exit_code.map_or_else(|| i32::from(normalized_terminal != "completed"), i32::from);
 
         let (
             session_id,
@@ -1777,29 +1812,57 @@ impl StrictTvEvalSession {
         let end_ref_us = last_terminal_visible_mono_us.unwrap_or(now_us).max(submit_mono_us);
         let end_ref_ns = end_ref_us.saturating_mul(1_000);
         let final_answer_clean = final_answer.map(strip_inline_think_blocks);
-        let final_answer_sha = final_answer.map(|s| sha256_hex(s.as_bytes()));
+        let final_answer_sha = final_answer_clean.as_deref().map(|s| sha256_hex(s.as_bytes()));
         let staged_len = staged.len();
 
         let mut first_io_err: Option<anyhow::Error> = None;
         for (idx, row) in staged.iter_mut().enumerate() {
             let is_last = idx + 1 == staged_len;
-            let row_final_ns = end_ref_ns
-                .max(row.t_submit_ns)
-                .max(row.t_first_visible_text_ns.unwrap_or(0));
-            row.t_final_visible_ns = Some(row_final_ns);
-            row.t_ready_ns = Some(now_ns.max(row_final_ns));
-            row.process_exit_ns = exit_code.map(|_| now_ns.max(row_final_ns));
-            row.clocks.first_final_answer_mono_us = first_terminal_visible_mono_us;
-            row.clocks.terminal_visible_mono_us = Some(end_ref_us);
-            row.clocks.process_exit_mono_us = exit_code.map(|_| now_us);
-            #[allow(clippy::cast_precision_loss)]
-            {
-                let submit_us = row.t_submit_ns / 1_000;
-                row.clocks.turn_total_ms = Some((end_ref_us.saturating_sub(submit_us) as f64) / 1000.0);
-            }
-            row.exit_code = resolved_exit_code;
+            let is_intermediate_tool_only = !row.tool_calls.is_empty() && row.visible_chars == 0;
+            let submit_us = row.t_submit_ns / 1_000;
             row.retry_count = retry_count;
             row.fallback_count = fallback_count;
+
+            if is_last && normalized_terminal == "completed" && !is_intermediate_tool_only {
+                let row_final_ns = end_ref_ns
+                    .max(row.t_submit_ns)
+                    .max(row.t_first_visible_text_ns.unwrap_or(0));
+                row.t_final_visible_ns = Some(row_final_ns);
+                row.t_ready_ns = Some(now_ns.max(row_final_ns));
+                row.process_exit_ns = exit_code.map(|_| now_ns.max(row_final_ns));
+                row.clocks.first_final_answer_mono_us = first_terminal_visible_mono_us;
+                row.clocks.terminal_visible_mono_us = Some(end_ref_us);
+                row.clocks.process_exit_mono_us = exit_code.map(|_| now_us);
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    row.clocks.turn_total_ms = Some((end_ref_us.saturating_sub(submit_us) as f64) / 1000.0);
+                }
+                row.exit_code = resolved_exit_code;
+            } else {
+                // Preserve `t_final_visible_ns == None` on tool-only intermediate rounds and non-completed turns,
+                // and preserve each earlier row's own completion clock without inflating it to the final turn end.
+                if is_intermediate_tool_only || (is_last && normalized_terminal != "completed") {
+                    row.t_final_visible_ns = None;
+                }
+                let row_done_ns = row
+                    .t_tool_exec_done_ns
+                    .or(row.t_final_visible_ns)
+                    .or(row.t_ready_ns)
+                    .unwrap_or(now_ns)
+                    .max(row.t_submit_ns);
+                row.t_ready_ns = Some(row_done_ns);
+                row.process_exit_ns = exit_code.map(|_| now_ns.max(row_done_ns));
+                row.clocks.process_exit_mono_us = exit_code.map(|_| now_us);
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    let done_us = row_done_ns / 1_000;
+                    row.clocks.turn_total_ms = Some((done_us.saturating_sub(submit_us) as f64) / 1000.0);
+                }
+                if is_last || normalized_terminal == "completed" {
+                    row.exit_code = resolved_exit_code;
+                }
+            }
+
             if is_last {
                 if let Some(ref ans_sha) = final_answer_sha
                     && row.tool_calls.is_empty()
@@ -1810,8 +1873,8 @@ impl StrictTvEvalSession {
                         row.visible_chars = clean.chars().count();
                     }
                 }
-                if terminal_state != "completed" {
-                    row.terminal_state = terminal_state.to_owned();
+                if normalized_terminal != "completed" {
+                    row.terminal_state = normalized_terminal.to_owned();
                     if let Some(detail) = error_detail {
                         row.error_class.get_or_insert_with(|| "turn_error".to_owned());
                         row.error_detail = Some(detail.to_owned());
@@ -1861,7 +1924,7 @@ impl StrictTvEvalSession {
                 t_first_tool_delta_ns: None,
                 t_tool_args_done_ns: None,
                 t_tool_exec_done_ns: None,
-                t_final_visible_ns: if terminal_state == "completed" {
+                t_final_visible_ns: if normalized_terminal == "completed" {
                     Some(end_ref_ns.max(submit_ns))
                 } else {
                     None
@@ -1873,8 +1936,8 @@ impl StrictTvEvalSession {
                 tool_results: Vec::new(),
                 observed_headers: ObservedTvHeaders::default(),
                 answer_sha256: ans_sha.clone(),
-                final_answer_sha256: final_answer.map(|_| ans_sha),
-                visible_chars: final_answer.map_or(0, |s| s.chars().count()),
+                final_answer_sha256: final_answer_clean.as_ref().map(|_| ans_sha),
+                visible_chars: final_answer_clean.as_deref().map_or(0, |s| s.chars().count()),
                 retry_count,
                 fallback_count,
                 observed_identity: None,
@@ -1886,7 +1949,7 @@ impl StrictTvEvalSession {
                     process_exit_mono_us: exit_code.map(|_| now_us),
                     ..MonotonicClockRecord::default()
                 },
-                terminal_state: terminal_state.to_owned(),
+                terminal_state: normalized_terminal.to_owned(),
                 exit_code: resolved_exit_code,
                 error_class: error_detail.map(|_| "turn_error".to_owned()),
                 error_detail: error_detail.map(ToOwned::to_owned),
@@ -2715,6 +2778,17 @@ fn hash_chat_messages(messages: &[ChatMessage]) -> String {
     hex::encode(hasher.finalize())
 }
 
+fn normalize_receipt_terminal_state(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "completed" => "completed",
+        "tool_error" => "tool_error",
+        "protocol_error" => "protocol_error",
+        "cancelled" | "canceled" => "cancelled",
+        "timeout" | "timed_out" => "timeout",
+        _ => "aborted",
+    }
+}
+
 fn hash_tool_specs(tools: &[ToolSpec]) -> String {
     let mut hasher = Sha256::new();
     for spec in tools {
@@ -2724,6 +2798,17 @@ fn hash_tool_specs(tools: &[ToolSpec]) -> String {
         hasher.update([0u8]);
         let mut canon = String::new();
         write_canonical_json(&mut canon, &spec.parameters);
+        hasher.update(canon.as_bytes());
+        hasher.update([0xffu8]);
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn hash_raw_tool_values(tools: &[serde_json::Value]) -> String {
+    let mut hasher = Sha256::new();
+    for tool in tools {
+        let mut canon = String::new();
+        write_canonical_json(&mut canon, tool);
         hasher.update(canon.as_bytes());
         hasher.update([0xffu8]);
     }

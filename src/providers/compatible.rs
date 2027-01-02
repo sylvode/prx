@@ -1607,7 +1607,7 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
         let client = self.make_client();
         let eval_attempt = if let Some(ref eval) = eval_session {
             Some(
-                eval.prepare_request_attempt(&client, &target_url, &payload.model, &prepared, None, false)
+                eval.prepare_request_attempt_raw_tools(&client, &target_url, &payload.model, &prepared, f, false)
                     .await?,
             )
         } else {

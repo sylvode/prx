@@ -239,35 +239,59 @@ fn non_empty_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 fn nested_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    non_empty_str(value, keys).or_else(|| {
-        ["tensvode_identity", "identity", "metadata", "j1"]
-            .iter()
-            .find_map(|container| value.get(*container).and_then(|sub| non_empty_str(sub, keys)))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(|sub| non_empty_str(sub, keys))
+        .or_else(|| non_empty_str(value, keys))
+        .or_else(|| {
+            ["identity", "metadata", "j1"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(|sub| non_empty_str(sub, keys)))
+        })
 }
 
 fn nested_u64(value: &Value, keys: &[&str]) -> Option<u64> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_u64));
-    direct(value).or_else(|| {
-        ["tensvode_identity", "identity", "metadata", "j1"]
-            .iter()
-            .find_map(|container| value.get(*container).and_then(direct))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(direct)
+        .or_else(|| direct(value))
+        .or_else(|| {
+            ["identity", "metadata", "j1"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(direct))
+        })
+}
+
+fn nested_string_or_u64(value: &Value, keys: &[&str]) -> Option<String> {
+    if let Some(sub) = value.get("tensvode_identity") {
+        if let Some(text) = non_empty_str(sub, keys) {
+            return Some(text.to_owned());
+        }
+        if let Some(num) = keys.iter().find_map(|key| sub.get(*key).and_then(Value::as_u64)) {
+            return Some(num.to_string());
+        }
+    }
+    nested_str(value, keys)
+        .map(ToOwned::to_owned)
+        .or_else(|| nested_u64(value, keys).map(|n| n.to_string()))
 }
 
 fn nested_bool(value: &Value, keys: &[&str]) -> Option<bool> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_bool));
-    direct(value).or_else(|| {
-        ["tensvode_identity", "identity", "metadata", "j1"]
-            .iter()
-            .find_map(|container| value.get(*container).and_then(direct))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(direct)
+        .or_else(|| direct(value))
+        .or_else(|| {
+            ["identity", "metadata", "j1"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(direct))
+        })
 }
 
 fn parse_metadata(value: &Value) -> ParsedMetadata {
-    let model_generation = nested_str(value, &["model_generation", "generation"])
-        .map(ToOwned::to_owned)
-        .or_else(|| nested_u64(value, &["model_generation", "generation"]).map(|n| n.to_string()));
+    let model_generation = nested_string_or_u64(value, &["model_generation", "generation_id", "generation"]);
     ParsedMetadata {
         model_id: nested_str(value, &["id", "model_id", "model"]).map(ToOwned::to_owned),
         backend: nested_str(value, &["executed_backend", "backend", "runtime_backend"]).map(ToOwned::to_owned),
@@ -1940,5 +1964,49 @@ mod tests {
         );
 
         handle.abort();
+    }
+
+    #[test]
+    fn parse_metadata_prioritizes_tensvode_identity_over_legacy_top_level_fields() {
+        let with_identity = json!({
+            "id": "ink-s23",
+            "backend": "metal-resident",
+            "executed_backend": "metal-resident",
+            "generation_id": "legacy-shadow",
+            "base_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "compose_graph_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "tensvode_identity": {
+                "model_id": "ink-s23",
+                "role": "absorbed",
+                "executed_backend": "metal",
+                "model_generation": 0,
+                "profile_generation": 1,
+                "file_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "graph_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+        });
+        let parsed = parse_metadata(&with_identity);
+        assert_eq!(parsed.backend.as_deref(), Some("metal"));
+        assert_eq!(parsed.device.as_deref(), Some("metal"));
+        assert_eq!(parsed.model_generation.as_deref(), Some("0"));
+        assert_eq!(parsed.profile_generation, Some(1));
+        assert_eq!(
+            parsed.file_sha256.as_deref(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            parsed.compose_graph_sha256.as_deref(),
+            Some("2222222222222222222222222222222222222222222222222222222222222222")
+        );
+
+        let legacy_only = json!({
+            "id": "ink-s23",
+            "backend": "metal-resident",
+            "generation": 2
+        });
+        let fallback = parse_metadata(&legacy_only);
+        assert_eq!(fallback.backend.as_deref(), Some("metal-resident"));
+        assert_eq!(fallback.device.as_deref(), Some("metal-resident"));
+        assert_eq!(fallback.model_generation.as_deref(), Some("2"));
     }
 }

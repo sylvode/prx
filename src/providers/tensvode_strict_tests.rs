@@ -57,6 +57,10 @@ struct StrictTestServerState {
     omit_file_sha_header: bool,
     hold_sse_open_after_first_chunk: bool,
     drift_profile_gen_after_first_chat: bool,
+    omit_tensvode_identity: bool,
+    force_http_status: Option<u16>,
+    return_malformed_json: bool,
+    return_empty_choices: bool,
 }
 
 impl StrictTestServerState {
@@ -93,6 +97,10 @@ impl StrictTestServerState {
             omit_file_sha_header: false,
             hold_sse_open_after_first_chunk: false,
             drift_profile_gen_after_first_chat: false,
+            omit_tensvode_identity: false,
+            force_http_status: None,
+            return_malformed_json: false,
+            return_empty_choices: false,
         }
     }
 
@@ -149,11 +157,22 @@ async fn spawn_strict_tv_server(state: StrictTestServerState) -> (u16, tokio::ta
             "/v1/models",
             get(|State(st): State<Arc<StrictTestServerState>>| async move {
                 let pgen = st.profile_generation.load(Ordering::SeqCst);
-                Json(json!({
-                    "object": "list",
-                    "data": [{
-                        "id": st.model_id,
-                        "tensvode_identity": {
+                let legacy_resident = format!("{}-resident", st.device);
+                let mut entry = json!({
+                    "id": st.model_id,
+                    // Mirror real Tensvode legacy top-level fields that must NOT shadow `tensvode_identity`.
+                    "backend": legacy_resident,
+                    "executed_backend": legacy_resident,
+                    "generation_id": "legacy-shadow-gen",
+                    "base_sha256": valid_sha('0'),
+                    "compose_graph_sha256": valid_sha('0'),
+                });
+                if !st.omit_tensvode_identity
+                    && let Some(obj) = entry.as_object_mut()
+                {
+                    obj.insert(
+                        "tensvode_identity".to_owned(),
+                        json!({
                             "model_id": st.model_id,
                             "role": st.role,
                             "file_sha256": st.file_sha256,
@@ -171,8 +190,12 @@ async fn spawn_strict_tv_server(state: StrictTestServerState) -> (u16, tokio::ta
                             "context_baseline_tokens": 1_048_576,
                             "executed_backend": st.device,
                             "evaluation_only": false
-                        }
-                    }]
+                        }),
+                    );
+                }
+                Json(json!({
+                    "object": "list",
+                    "data": [entry]
                 }))
             }),
         )
@@ -250,6 +273,33 @@ async fn spawn_strict_tv_server(state: StrictTestServerState) -> (u16, tokio::ta
                                 resp_headers.insert(hn, hv);
                             }
                         }
+                    }
+
+                    if let Some(status_code) = st.force_http_status {
+                        let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        return (
+                            status,
+                            resp_headers,
+                            Json(json!({ "error": { "message": "forced upstream failure" } })),
+                        )
+                            .into_response();
+                    }
+
+                    if st.return_malformed_json {
+                        return (StatusCode::OK, resp_headers, "not-valid-json{").into_response();
+                    }
+
+                    if st.return_empty_choices {
+                        return (
+                            StatusCode::OK,
+                            resp_headers,
+                            Json(json!({
+                                "id": resp_id,
+                                "model": resp_model,
+                                "choices": []
+                            })),
+                        )
+                            .into_response();
                     }
 
                     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -1465,6 +1515,144 @@ async fn live_strict_negative_controls_fail_closed_before_tools() {
         assert_eq!(rows[0].exit_code, 1);
         assert_eq!(rows[0].tool_count, 1);
         assert_ne!(rows[0].tools_schema_sha256, sha256_hex(b"[]"));
+        handle.abort();
+    }
+}
+
+#[tokio::test]
+async fn models_identity_prioritizes_tensvode_identity_over_legacy_top_level_backend() {
+    // Real `tv serve` emits legacy top-level `"backend": "metal-resident"`, `"executed_backend": "metal-resident"`,
+    // `"generation_id"`, and `"base_sha256"` alongside canonical `data[0]["tensvode_identity"]`.
+    let st = StrictTestServerState::healthy();
+    let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mp = tmp.path().join("approved.json");
+    let mut manifest_val = st.approved_manifest_json(port);
+    manifest_val["allowed_devices"] = json!(["metal"]);
+    std::fs::write(&mp, manifest_val.to_string()).expect("write manifest");
+    let manifest = TvEvaluationManifest::from_path(&mp).expect("parse manifest");
+
+    let client = reqwest::Client::new();
+    let observed = verify_live_manifest_identity(&client, &format!("http://127.0.0.1:{port}/v1"), &manifest)
+        .await
+        .expect("tensvode_identity must win over top-level metal-resident legacy fields");
+    assert_eq!(observed.device.as_deref(), Some("metal"));
+    assert_eq!(observed.backend.as_deref(), Some("metal"));
+    assert_eq!(observed.model_generation.as_deref(), Some("0"));
+    assert_eq!(observed.file_sha256.as_deref(), Some(st.file_sha256.as_str()));
+    assert_eq!(observed.graph_sha256.as_deref(), Some(st.graph_sha256.as_str()));
+    handle.abort();
+
+    // Negative control: when `tensvode_identity` is absent, legacy top-level `"backend": "metal-resident"`
+    // is read as fallback and rejected by canonical `expected_device: "metal"` / `allowed_devices: ["metal"]`.
+    let mut legacy_only = StrictTestServerState::healthy();
+    legacy_only.omit_tensvode_identity = true;
+    let (legacy_port, legacy_handle) = spawn_strict_tv_server(legacy_only.clone()).await;
+    let legacy_mp = tmp.path().join("approved-legacy.json");
+    let mut legacy_manifest_val = legacy_only.approved_manifest_json(legacy_port);
+    legacy_manifest_val["allowed_devices"] = json!(["metal"]);
+    std::fs::write(&legacy_mp, legacy_manifest_val.to_string()).expect("write legacy manifest");
+    let legacy_manifest = TvEvaluationManifest::from_path(&legacy_mp).expect("parse legacy manifest");
+
+    let err = verify_live_manifest_identity(&client, &format!("http://127.0.0.1:{legacy_port}/v1"), &legacy_manifest)
+        .await
+        .expect_err("legacy top-level metal-resident without tensvode_identity must fail strict device check");
+    assert!(err.to_string().contains("metal-resident"), "err={err}");
+    legacy_handle.abort();
+}
+
+#[tokio::test]
+async fn post_send_errors_record_protocol_error_without_orphan_request_id() {
+    // Every post-send error in `chat_with_tools`, `chat_with_system`, and `chat_with_history`
+    // (non-2xx, malformed JSON, empty choices, strict missing tool_call.id) MUST immediately flush
+    // a `protocol_error` receipt carrying the exact outbound `x-tv-request-id` (zero orphan tv.jsonl rows).
+    let scenarios = [
+        ("chat_with_tools_missing_id", true, None, false, false),
+        ("chat_with_tools_malformed_json", false, None, true, false),
+        ("chat_with_tools_empty_choices", false, None, false, true),
+        ("chat_with_tools_http_500", false, Some(500), false, false),
+        ("chat_with_system_http_500", false, Some(500), false, false),
+        ("chat_with_system_empty_choices", false, None, false, true),
+        ("chat_with_history_http_500", false, Some(500), false, false),
+        ("chat_with_history_empty_choices", false, None, false, true),
+    ];
+
+    for (label, omit_id, http_status, malformed_json, empty_choices) in scenarios {
+        let mut st = StrictTestServerState::healthy();
+        st.omit_tool_call_id = omit_id;
+        st.force_http_status = http_status;
+        st.return_malformed_json = malformed_json;
+        st.return_empty_choices = empty_choices;
+        let captured = Arc::clone(&st.captured_headers);
+        let (port, handle) = spawn_strict_tv_server(st.clone()).await;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mp = tmp.path().join("approved.json");
+        let rp = tmp.path().join("receipts.prx.jsonl");
+        std::fs::write(&mp, st.approved_manifest_json(port).to_string()).expect("write manifest");
+        let eval = StrictTvEvalSession::build(
+            &ChatEvaluationOptions {
+                require_tv_manifest: Some(mp),
+                receipt_out: Some(rp.clone()),
+                evaluation_case: Some(label.to_owned()),
+            },
+            "tensvode",
+            "ink-s23",
+            Some(&format!("http://127.0.0.1:{port}/v1")),
+            &ReliabilityConfig::default(),
+            &[],
+        )
+        .expect("build eval")
+        .expect("active eval");
+        eval.begin_turn(Some("sess-err"), label);
+
+        let provider = OpenAiCompatibleProvider::new(
+            "tensvode",
+            &format!("http://127.0.0.1:{port}/v1"),
+            Some("tv-local"),
+            AuthStyle::Bearer,
+        );
+        let call_result = scope_tv_eval_session(Some(Arc::clone(&eval)), async {
+            if label.starts_with("chat_with_tools") {
+                provider
+                    .chat_with_tools(&[ChatMessage::user("hi")], &[], "ink-s23", 0.0)
+                    .await
+                    .map(|_| ())
+            } else if label.starts_with("chat_with_system") {
+                provider
+                    .chat_with_system(Some("sys"), "hi", "ink-s23", 0.0)
+                    .await
+                    .map(|_| ())
+            } else {
+                provider
+                    .chat_with_history(&[ChatMessage::user("hi")], "ink-s23", 0.0)
+                    .await
+                    .map(|_| ())
+            }
+        })
+        .await;
+        assert!(call_result.is_err(), "{label}: expected call to fail closed");
+
+        let sent = captured.lock().clone();
+        assert_eq!(sent.len(), 1, "{label}: expected 1 outbound HTTP attempt");
+        let outbound_req_id = sent[0]
+            .get("x-tv-request-id")
+            .cloned()
+            .expect("outbound x-tv-request-id header");
+
+        let raw = std::fs::read_to_string(&rp).expect("expected immediate protocol_error prx.jsonl flush");
+        let rows: Vec<PrxEvalReceiptLine> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid prx.jsonl line"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{label}: expected exactly 1 flushed receipt row");
+        assert_eq!(
+            rows[0].request_id, outbound_req_id,
+            "{label}: flushed prx.jsonl request_id must match outbound x-tv-request-id (no orphan tv.jsonl row)"
+        );
+        assert_eq!(rows[0].terminal_state, "protocol_error", "{label}");
+        assert_eq!(rows[0].exit_code, 1, "{label}");
+        assert_eq!(rows[0].t_final_visible_ns, None, "{label}");
         handle.abort();
     }
 }

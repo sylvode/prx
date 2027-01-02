@@ -2205,39 +2205,39 @@ fn non_empty_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 fn nested_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    non_empty_str(value, keys).or_else(|| {
-        [
-            "tensvode_identity",
-            "identity",
-            "metadata",
-            "j1",
-            "fusion",
-            "model",
-            "profile",
-        ]
-        .iter()
-        .find_map(|container| value.get(*container).and_then(|sub| non_empty_str(sub, keys)))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(|sub| non_empty_str(sub, keys))
+        .or_else(|| non_empty_str(value, keys))
+        .or_else(|| {
+            ["identity", "metadata", "j1", "fusion", "model", "profile"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(|sub| non_empty_str(sub, keys)))
+        })
 }
 
 fn nested_u64(value: &Value, keys: &[&str]) -> Option<u64> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_u64));
-    direct(value).or_else(|| {
-        [
-            "tensvode_identity",
-            "identity",
-            "metadata",
-            "j1",
-            "fusion",
-            "model",
-            "profile",
-        ]
-        .iter()
-        .find_map(|container| value.get(*container).and_then(direct))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(direct)
+        .or_else(|| direct(value))
+        .or_else(|| {
+            ["identity", "metadata", "j1", "fusion", "model", "profile"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(direct))
+        })
 }
 
 fn nested_string_or_u64(value: &Value, keys: &[&str]) -> Option<String> {
+    if let Some(sub) = value.get("tensvode_identity") {
+        if let Some(text) = non_empty_str(sub, keys) {
+            return Some(text.to_owned());
+        }
+        if let Some(num) = keys.iter().find_map(|key| sub.get(*key).and_then(Value::as_u64)) {
+            return Some(num.to_string());
+        }
+    }
     nested_str(value, keys)
         .map(ToOwned::to_owned)
         .or_else(|| nested_u64(value, keys).map(|n| n.to_string()))
@@ -2245,11 +2245,15 @@ fn nested_string_or_u64(value: &Value, keys: &[&str]) -> Option<String> {
 
 fn nested_bool(value: &Value, keys: &[&str]) -> Option<bool> {
     let direct = |obj: &Value| keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_bool));
-    direct(value).or_else(|| {
-        ["tensvode_identity", "identity", "metadata", "j1", "fusion"]
-            .iter()
-            .find_map(|container| value.get(*container).and_then(direct))
-    })
+    value
+        .get("tensvode_identity")
+        .and_then(direct)
+        .or_else(|| direct(value))
+        .or_else(|| {
+            ["identity", "metadata", "j1", "fusion"]
+                .iter()
+                .find_map(|container| value.get(*container).and_then(direct))
+        })
 }
 
 fn normalize_sha(raw: &str) -> String {
@@ -2790,27 +2794,25 @@ fn normalize_receipt_terminal_state(raw: &str) -> &'static str {
 }
 
 fn hash_tool_specs(tools: &[ToolSpec]) -> String {
-    let mut hasher = Sha256::new();
-    for spec in tools {
-        hasher.update(spec.name.as_bytes());
-        hasher.update([0u8]);
-        hasher.update(spec.description.as_bytes());
-        hasher.update([0u8]);
-        let mut canon = String::new();
-        write_canonical_json(&mut canon, &spec.parameters);
-        hasher.update(canon.as_bytes());
-        hasher.update([0xffu8]);
-    }
-    hex::encode(hasher.finalize())
+    let values: Vec<Value> = tools
+        .iter()
+        .map(|spec| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                }
+            })
+        })
+        .collect();
+    hash_raw_tool_values(&values)
 }
 
-fn hash_raw_tool_values(tools: &[serde_json::Value]) -> String {
-    let mut hasher = Sha256::new();
-    for tool in tools {
-        let mut canon = String::new();
-        write_canonical_json(&mut canon, tool);
-        hasher.update(canon.as_bytes());
-        hasher.update([0xffu8]);
-    }
-    hex::encode(hasher.finalize())
+fn hash_raw_tool_values(tools: &[Value]) -> String {
+    let arr = Value::Array(tools.to_vec());
+    let mut canon = String::new();
+    write_canonical_json(&mut canon, &arr);
+    sha256_hex(canon.as_bytes())
 }

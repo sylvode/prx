@@ -965,6 +965,10 @@ impl adapter_types::CompatibleEndpointAdapter {
             }
         };
 
+        let observed_tv_headers = http_reply.observed_tv_headers();
+        let header_tv_req_id = http_reply.header_tv_request_id();
+        let header_id = http_reply.header_response_id();
+
         if !http_reply.status().is_success() {
             let code = http_reply.status();
             let hint_ms = http_reply.retry_after_ms();
@@ -1009,8 +1013,8 @@ impl adapter_types::CompatibleEndpointAdapter {
                 eval.record_request_attempt(
                     attempt,
                     None,
-                    None,
-                    None,
+                    header_tv_req_id.as_deref().or(header_id.as_deref()),
+                    Some(observed_tv_headers),
                     &[],
                     "",
                     super::tensvode_strict::MonotonicClockRecord::default(),
@@ -1031,9 +1035,6 @@ impl adapter_types::CompatibleEndpointAdapter {
             return Err(super::with_retry_after(formatted_err, hint_ms));
         }
 
-        let observed_tv_headers = http_reply.observed_tv_headers();
-        let header_tv_req_id = http_reply.header_tv_request_id();
-        let header_id = http_reply.header_response_id();
         let decoded: ApiChatResponse = match http_reply.parse_native().await {
             Ok(d) => d,
             Err(err) => {
@@ -1345,7 +1346,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             ));
         }
 
-        let raw_body = http_reply.text().await.map_err(reqwest::Error::without_url)?;
+        let raw_body = match http_reply.text().await.map_err(reqwest::Error::without_url) {
+            Ok(body) => body,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        header_tv_req_id.as_deref().or(header_resp_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("response_body_read_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err.into());
+            }
+        };
         let decoded = match parse_chat_response_body(label, &raw_body) {
             Ok(parsed_doc) => parsed_doc,
             Err(err) => {
@@ -1372,7 +1392,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             .as_deref()
             .and_then(sanitize_provider_response_id)
             .or(header_resp_id);
-        let output = take_primary_choice_message(label, decoded).map(legacy_choice_output)?;
+        let output = match take_primary_choice_message(label, decoded).map(legacy_choice_output) {
+            Ok(out) => out,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        resp_model.as_deref(),
+                        resp_id.as_deref().or(header_tv_req_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("empty_choices"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
         if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
             let mut clocks = super::tensvode_strict::MonotonicClockRecord::default();
             clocks.response_end_mono_us = Some(eval.elapsed_us());
@@ -1512,7 +1551,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             return Err(api_err);
         }
 
-        let raw_body = http_reply.text().await?;
+        let raw_body = match http_reply.text().await {
+            Ok(body) => body,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        header_tv_req_id.as_deref().or(header_resp_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("response_body_read_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
         let decoded = match parse_chat_response_body(label, &raw_body) {
             Ok(parsed_doc) => parsed_doc,
             Err(err) => {
@@ -1539,7 +1597,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             .as_deref()
             .and_then(sanitize_provider_response_id)
             .or(header_resp_id);
-        let output = take_primary_choice_message(label, decoded).map(legacy_choice_output)?;
+        let output = match take_primary_choice_message(label, decoded).map(legacy_choice_output) {
+            Ok(out) => out,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        resp_model.as_deref(),
+                        resp_id.as_deref().or(header_tv_req_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("empty_choices"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
         if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
             let mut clocks = super::tensvode_strict::MonotonicClockRecord::default();
             clocks.response_end_mono_us = Some(eval.elapsed_us());
@@ -1684,7 +1761,26 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             return Err(api_err);
         }
 
-        let raw_body = http_reply.text().await.map_err(reqwest::Error::without_url)?;
+        let raw_body = match http_reply.text().await.map_err(reqwest::Error::without_url) {
+            Ok(body) => body,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        None,
+                        header_tv_req_id.as_deref().or(header_resp_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("response_body_read_error"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err.into());
+            }
+        };
         let decoded = match parse_chat_response_body(label, &raw_body) {
             Ok(parsed_doc) => parsed_doc,
             Err(err) => {
@@ -1711,39 +1807,67 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
             .as_deref()
             .and_then(sanitize_provider_response_id)
             .or(header_resp_id);
-        let primary_msg = take_primary_choice_message(label, decoded)?;
+        let primary_msg = match take_primary_choice_message(label, decoded) {
+            Ok(msg) => msg,
+            Err(err) => {
+                if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                    eval.record_request_attempt(
+                        attempt,
+                        resp_model.as_deref(),
+                        resp_id.as_deref().or(header_tv_req_id.as_deref()),
+                        Some(observed_tv_headers),
+                        &[],
+                        "",
+                        super::tensvode_strict::MonotonicClockRecord::default(),
+                        "protocol_error",
+                        Some("empty_choices"),
+                        Some(&err.to_string()),
+                    );
+                }
+                return Err(err);
+            }
+        };
 
         let visible_prose = primary_msg.visible_content_optional();
         let reasoning_trace = primary_msg.reasoning();
         let mut extracted_calls = Vec::new();
+        let mut strict_tool_err: Option<anyhow::Error> = None;
         for (idx, wire_tc) in primary_msg.tool_calls.unwrap_or_default().into_iter().enumerate() {
             let Some(fn_part) = wire_tc.function else {
                 if strict_mode {
-                    anyhow::bail!("strict Tensvode chat_with_tools tool_calls[{idx}] missing function object");
+                    strict_tool_err = Some(anyhow::anyhow!(
+                        "strict Tensvode chat_with_tools tool_calls[{idx}] missing function object"
+                    ));
+                    break;
                 }
                 continue;
             };
             let Some(fn_name) = fn_part.name.filter(|s| !s.trim().is_empty()) else {
                 if strict_mode {
-                    anyhow::bail!("strict Tensvode chat_with_tools tool_calls[{idx}] missing function.name");
+                    strict_tool_err = Some(anyhow::anyhow!(
+                        "strict Tensvode chat_with_tools tool_calls[{idx}] missing function.name"
+                    ));
+                    break;
                 }
                 continue;
             };
             let id = match wire_tc.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(server_id) => server_id.to_owned(),
                 None if strict_mode => {
-                    anyhow::bail!(
+                    strict_tool_err = Some(anyhow::anyhow!(
                         "strict Tensvode chat_with_tools tool_calls[{idx}] ('{fn_name}') missing server-assigned id"
-                    );
+                    ));
+                    break;
                 }
                 None => fresh_tool_call_id(),
             };
             let fn_args = match fn_part.arguments.as_deref().filter(|s| !s.trim().is_empty()) {
                 Some(raw) => raw.to_owned(),
                 None if strict_mode => {
-                    anyhow::bail!(
+                    strict_tool_err = Some(anyhow::anyhow!(
                         "strict Tensvode chat_with_tools tool_calls[{idx}] ('{fn_name}', id='{id}') missing arguments"
-                    );
+                    ));
+                    break;
                 }
                 None => "{}".to_owned(),
             };
@@ -1752,6 +1876,25 @@ impl Provider for adapter_types::CompatibleEndpointAdapter {
                 name: fn_name,
                 arguments: fn_args,
             });
+        }
+        if let Some(err) = strict_tool_err {
+            if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
+                let mut clocks = super::tensvode_strict::MonotonicClockRecord::default();
+                clocks.response_end_mono_us = Some(eval.elapsed_us());
+                eval.record_request_attempt(
+                    attempt,
+                    resp_model.as_deref(),
+                    resp_id.as_deref().or(header_tv_req_id.as_deref()),
+                    Some(observed_tv_headers),
+                    &extracted_calls,
+                    visible_prose.as_deref().unwrap_or(""),
+                    clocks,
+                    "protocol_error",
+                    Some("strict_tool_call_error"),
+                    Some(&err.to_string()),
+                );
+            }
+            return Err(err);
         }
 
         if let (Some(eval), Some(attempt)) = (eval_session.as_ref(), eval_attempt.as_ref()) {
